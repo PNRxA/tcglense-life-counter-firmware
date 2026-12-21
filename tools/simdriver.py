@@ -5,6 +5,7 @@ tools/live_e2e.py (against a real TCGLense API).
 """
 import os
 import queue
+import shlex
 import subprocess
 import sys
 import threading
@@ -108,10 +109,14 @@ class Sim:
 def fields(line):
     """'GAME id=42 version=v lives=1,2' -> {'id': '42', ...}"""
     out = {}
-    for part in line.split()[1:]:
+    try:
+        parts = shlex.split(line)[1:]  # name="Kitchen table" stays one value
+    except ValueError:
+        parts = line.split()[1:]
+    for part in parts:
         if "=" in part:
             k, v = part.split("=", 1)
-            out[k] = v.strip('"')
+            out[k] = v
     return out
 
 

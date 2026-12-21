@@ -64,6 +64,10 @@ Commands:
                           (searches from just after the previous wait's match)
   sleep MS                let time pass
   wifi up|down            simulate Wi-Fi coming and going
+  lose-response N        (test hook) the next N life writes reach the server but
+                          their answers are dropped, as if the connection died
+  poll off|on             (test hook) hold back the long-poll channel, e.g. to make a
+                          write - not the poll - be the first to meet a finished game
   tap X Y | long | back | swipe-left|right|up|down
   knob N                  N detents (negative = the other way), 40 ms apart
   seat I                  tap seat I (0-based) on the game screen
@@ -253,6 +257,14 @@ class Sim {
     if (c == "wifi") {
       std::lock_guard<std::mutex> l(mu_);
       app_->setWifi(arg(1) == "down" ? WifiState::Connecting : WifiState::Up, nowMs());
+      return 0;
+    }
+    if (c == "lose-response") {
+      transport_[(int)Channel::Main].loseLifeResponses = (int)num(1);
+      return 0;
+    }
+    if (c == "poll") {
+      pollPaused_ = arg(1) == "off";
       return 0;
     }
     if (c == "tap") return gesture(GestureType::Tap, (int)num(1), (int)num(2));
@@ -478,6 +490,10 @@ class Sim {
 
   void netLoop(Channel ch) {
     for (;;) {
+      if (ch == Channel::Poll && pollPaused_) {
+        sleepMs(20);
+        continue;
+      }
       HttpRequest req;
       uint32_t timeout = 0;
       bool have;
@@ -514,6 +530,7 @@ class Sim {
   std::mutex mu_;
   PosixTransport transport_[2];
   std::vector<std::thread> threads_;
+  std::atomic<bool> pollPaused_{false};
   std::mutex logMu_;
   std::condition_variable logCv_;
   std::vector<std::string> log_;

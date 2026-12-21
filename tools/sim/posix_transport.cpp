@@ -168,5 +168,12 @@ tcgd::HttpResponse PosixTransport::send(const tcgd::HttpRequest& req, uint32_t t
     body.swap(d);
   }
   r.body = body;
+  if (req.path.size() > 5 && req.path.compare(req.path.size() - 5, 5, "/life") == 0 && loseLifeResponses > 0) {
+    loseLifeResponses--;
+    tcgd::HttpResponse lost;
+    lost.status = -1;
+    lost.error = "simulated lost response (the server answered " + std::to_string(r.status) + ")";
+    return lost;
+  }
   return r;
 }

@@ -134,6 +134,21 @@ def main():
         assert len(evs) == 1 and evs[0]["delta"] == -3 and evs[0]["kind"] == "adjust", evs
         return f"change_id {w['change_id']}, event {evs[0]['id']}"
 
+    @step("retry: a lost answer is resent byte for byte and deduplicated by change_id")
+    def _():
+        gid = ctx["game"]
+        sim.cmd("lose-response 1")
+        sim.cmd("turn 3 2")
+        first = fields(sim.next_line("WRITE", 30))
+        assert first["result"] == "retry", first
+        second = fields(sim.next_line("WRITE", 30))
+        assert second["change_id"] == first["change_id"], (first, second)
+        assert (second["result"], second["duplicate"]) == ("applied", "true"), second
+        assert lives(gid) == [40, 40, 37, 42], lives(gid)
+        evs = [e for e in session(gid)["events"] if e["player_id"] == seats(gid)[3]["id"]]
+        assert len(evs) == 1 and evs[0]["delta"] == 2, evs
+        return f"change_id {first['change_id']} applied once, the retry answered duplicate=true"
+
     @step("long poll: a change made in the app reaches the device")
     def _():
         gid = ctx["game"]
@@ -143,7 +158,7 @@ def main():
         api.call("POST", f"{life}/{gid}/players/{pid}/life", {"delta": -7}, expect=200)
         while True:
             line = sim.next_line("GAME ", 15)
-            if "src=poll" in line and "lives=33,40,37,40" in line:
+            if "src=poll" in line and "lives=33,40,37,42" in line:
                 break
         sim.cmd("expect-life 0 33")
         return f"arrived after {time.time() - t0:.2f}s"
@@ -178,7 +193,7 @@ def main():
         assert fin["results"] == "loss,loss,loss,win", fin
         dropped = [l for l in sim.lines if l.startswith("DROPPED")]
         assert dropped, "the buffered change was not reported as dropped"
-        assert lives(gid) == [33, 35, 37, 40], lives(gid)  # the -2 never applied
+        assert lives(gid) == [33, 35, 37, 42], lives(gid)  # the -2 never applied
         writes = [l for l in sim.lines if l.startswith("WRITE") and "http=409" in l]
         how = "409 game_finished on the write" if writes else "the poll saw the finish first"
         sim.cmd("expect-screen finished")
@@ -212,8 +227,34 @@ def main():
         sim.cmd("turn 1 -4")
         w = fields(sim.next_line("WRITE", 30))
         assert w["result"] == "applied" and lives(gid) == [20, 16], lives(gid)
-        sim.cmd("back")
+        ctx["picked"] = gid
         return f"game {gid} 'Friday pod' opened from the list, seat 2 -> 16"
+
+    @step("409: a buffered write meets a game finished in the app (poll held back)")
+    def _():
+        gid = ctx["picked"]
+        sim.cmd("poll off")  # so the write, not the poll, is first to see the finish
+        # The poll already parked on the server ends with this app-side change;
+        # no new one is sent while the channel is held back.
+        api.call("POST", f"{life}/{gid}/players/{seats(gid)[1]['id']}/life", {"delta": 1}, expect=200)
+        while "src=poll" not in sim.next_line("GAME ", 30):
+            pass
+        sim.cmd("wifi down")
+        sim.cmd("turn 0 3")
+        sim.cmd("sleep 900")
+        api.call("POST", f"{life}/{gid}/finish", {"winner_player_id": None}, expect=200)
+        sim.cmd("wifi up")
+        w = fields(sim.next_line("WRITE", 30))
+        assert (w["http"], w["result"]) == ("409", "dropped-game"), w
+        d = fields(sim.next_line("DROPPED", 10))
+        assert d.get("code") == "game_finished" and d["delta"] == "3", d
+        fin = fields(sim.next_line("FINISHED", 30))  # after the re-read
+        assert fin["results"] == "draw,draw", fin
+        assert lives(gid) == [20, 17], lives(gid)  # the device's +3 never applied
+        sim.cmd("poll on")
+        sim.cmd("expect-screen finished")
+        sim.cmd("back")
+        return "409 game_finished -> dropped -> re-read -> results shown"
 
     @step("unpair: removing the device in the app wipes the token; it pairs again")
     def _():
