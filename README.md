@@ -136,9 +136,6 @@ and is off unless the server runs with `LIFE_DEVICES_ENABLED=true`.
 
 The firmware takes the conservative reading wherever the contract is silent:
 
-- The contract names the M5Stack Dial (240 × 240, a button) as its reference
-  device; this firmware targets the Guition board — nothing in the protocol
-  depends on it (`model` is reported as `jc3636k718c` / `ws-knob-18`).
 - **12 hours "from the first send"** is counted from the first send
   *attempt*. A change frozen while offline and never sent has no expiry: the
   server has never seen its `change_id`, so it can't apply twice.
