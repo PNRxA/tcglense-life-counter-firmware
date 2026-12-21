@@ -1,0 +1,99 @@
+name: release
+
+# Publishing a GitHub release (tag vX.Y.Z) builds the firmware stamped with
+# that version and attaches the binaries to the release. Re-run for an
+# existing release with "Run workflow" and its tag.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to (re)build and attach, e.g. v1.2.3"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    steps:
+      # Tag names are free text chosen by whoever creates the release: pass
+      # them through env (never ${{ }} inside a script) and validate first.
+      - name: Resolve version from tag
+        id: tag
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          if ! [[ "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Release tag must look like v1.2.3 or v1.2.3-rc.1"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+
+      - name: Install PlatformIO
+        run: pip install platformio==6.2.0
+
+      - name: Generated files are up to date
+        run: |
+          python3 scripts/gen_crt_bundle.py --check
+          python3 scripts/gen_font.py | diff -u lib/tcgd_core/src/font5x8.h -
+
+      - name: Host unit tests (lib/tcgd_core)
+        run: pio test -e native
+
+      - name: Simulator vs mock server (end to end)
+        run: python3 -m unittest tools/test_tools.py -v
+
+      - name: Build firmware and merged images (both boards)
+        env:
+          TCGD_FIRMWARE_VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          pio run -e jc3636k718c -t merged
+          pio run -e ws-knob-18 -t merged
+
+      - name: Version is stamped into the binaries
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          grep -qaF "tcglense-life-counter/$VERSION " .pio/build/jc3636k718c/firmware.bin
+          grep -qaF "tcglense-life-counter/$VERSION " .pio/build/ws-knob-18/firmware.bin
+
+      - name: Flash script tests
+        run: python3 -m unittest tools/test_flash.py -v
+
+      - name: Package release assets
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          python3 scripts/package_release.py --version "$VERSION" --env jc3636k718c --out dist
+          python3 scripts/package_release.py --version "$VERSION" --env ws-knob-18 --out dist
+          (cd dist && sha256sum -c SHA256SUMS)
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"

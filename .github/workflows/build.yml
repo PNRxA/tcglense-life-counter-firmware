@@ -1,0 +1,62 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # espressif32@8.0.0 pulls several GB of toolchains on a cold cache.
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+
+      - name: Install PlatformIO
+        run: pip install platformio==6.2.0
+
+      - name: Generated files are up to date
+        run: |
+          python3 scripts/gen_crt_bundle.py --check
+          python3 scripts/gen_font.py | diff -u lib/tcgd_core/src/font5x8.h -
+
+      - name: Host unit tests (lib/tcgd_core)
+        run: pio test -e native
+
+      - name: Simulator vs mock server (end to end)
+        run: python3 -m unittest tools/test_tools.py -v
+
+      - name: Build firmware (both boards)
+        run: |
+          pio run -e jc3636k718c -e ws-knob-18
+          pio run -e jc3636k718c -t merged
+          pio run -e ws-knob-18 -t merged
+
+      - name: Flash script (dry run, checksums, port detection)
+        run: python3 -m unittest tools/test_flash.py -v
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: |
+            .pio/build/jc3636k718c/firmware.bin
+            .pio/build/jc3636k718c/firmware-merged.bin
+            .pio/build/jc3636k718c/flash_args.json
+            .pio/build/ws-knob-18/firmware.bin
+            .pio/build/ws-knob-18/firmware-merged.bin
+            .pio/build/ws-knob-18/flash_args.json
