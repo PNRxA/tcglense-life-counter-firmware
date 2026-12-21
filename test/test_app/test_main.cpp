@@ -1,0 +1,476 @@
+// Host tests: the App state machine driven through its request/response
+// interface - pairing, the picker, the game screen, the long poll and every
+// error path of the device contract.
+#include <unity.h>
+
+#include <string>
+#include <vector>
+
+#include "app.h"
+#include "fixtures.h"
+#include "url.h"
+
+using namespace tcgd;
+
+void setUp() {}
+void tearDown() {}
+
+namespace {
+
+const std::string kServer = "https://t.example";
+const std::string kToken = "tcgd_" + std::string(64, 'b');
+
+struct Rig {
+  FakeStorage storage;
+  FakeRng rng;
+  std::vector<std::string> logs;
+  App app;
+  uint64_t now = 1000;
+  Rig(bool paired = true)
+      : app(AppConfig(), storage, rng, [this](const std::string& s) { logs.push_back(s); }) {
+    StoredSettings s;
+    s.server = kServer;
+    if (paired) {
+      s.token = kToken;
+      s.tokenServer = kServer;
+      s.deviceId = 12;
+      s.deviceName = "Kitchen table";
+    }
+    app.begin(s, now);
+    app.setWifi(WifiState::Up, now);
+  }
+  bool next(Channel ch, HttpRequest& r) {
+    uint32_t t;
+    return app.nextRequest(ch, now, r, t);
+  }
+  HttpRequest expect(Channel ch, const char* method, const std::string& path) {
+    HttpRequest r;
+    bool ok = next(ch, r);
+    TEST_ASSERT_TRUE_MESSAGE(ok, ("no request, expected " + path).c_str());
+    TEST_ASSERT_EQUAL_STRING(method, r.method);
+    TEST_ASSERT_EQUAL_STRING(path.c_str(), r.path.c_str());
+    return r;
+  }
+  void answer(Channel ch, int status, const std::string& body = "", uint32_t retryAfter = 0) {
+    app.onResponse(ch, resp(status, body, retryAfter), now);
+  }
+  void tick(uint64_t ms) {
+    now += ms;
+    app.tick(now);
+  }
+  bool logged(const std::string& prefix) const {
+    for (const auto& l : logs)
+      if (l.compare(0, prefix.size(), prefix) == 0) return true;
+    return false;
+  }
+  void tap(int x, int y) {
+    Gesture g;
+    g.type = GestureType::Tap;
+    g.x = x;
+    g.y = y;
+    app.onGesture(g, now);
+  }
+  void gesture(GestureType t) {
+    Gesture g;
+    g.type = t;
+    g.x = 180;
+    g.y = 180;
+    app.onGesture(g, now);
+  }
+  // Paired, picker listed with one 4-seat game, game opened.
+  void openGame42() {
+    expect(Channel::Main, "GET", "/games?limit=12");
+    answer(Channel::Main, 200, "{\"games\":[" + gameJson(42, "v1", {40, 40, 40, 40}) + "]}");
+    TEST_ASSERT_TRUE(app.screen() == Screen::Picker);
+    tap(180, 180);
+    TEST_ASSERT_TRUE(app.screen() == Screen::Game);
+    TEST_ASSERT_EQUAL(42, (int)app.openGameId());
+  }
+};
+
+}  // namespace
+
+void test_pairing_flow() {
+  Rig r(false);
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Pairing);
+  HttpRequest q = r.expect(Channel::Main, "POST", "/pair");
+  TEST_ASSERT_EQUAL_STRING("", q.bearer.c_str());
+  TEST_ASSERT_TRUE(q.body.find("\"model\":\"jc3636k718c\"") != std::string::npos);
+  HttpRequest none;
+  TEST_ASSERT_FALSE(r.next(Channel::Main, none));  // one outstanding per channel
+  TEST_ASSERT_FALSE(r.next(Channel::Poll, none));  // never polls unpaired
+  r.answer(Channel::Main, 200, pairJson());
+  TEST_ASSERT_TRUE(r.app.havePairing());
+  TEST_ASSERT_TRUE(r.logged("PAIR code=ABCD-EFGH url=https://t.example/life-devices/pair?code=ABCD-EFGH"));
+  TEST_ASSERT_FALSE(r.next(Channel::Main, none));  // waits `interval`
+  r.tick(5000);
+  q = r.expect(Channel::Main, "POST", "/token");
+  TEST_ASSERT_TRUE(q.body.find(std::string(64, 'a')) != std::string::npos);
+  r.answer(Channel::Main, 200, "{\"status\":\"pending\"}");
+  // Past our own countdown we keep polling: only the server's 401 ends it.
+  r.tick(601000);
+  TEST_ASSERT_EQUAL(0, r.app.pairSecondsLeft(r.now));
+  r.expect(Channel::Main, "POST", "/token");
+  r.answer(Channel::Main, 200, approvedJson());
+  TEST_ASSERT_EQUAL(1, r.storage.saves);
+  TEST_ASSERT_EQUAL_STRING(kToken.c_str(), r.storage.token.c_str());
+  TEST_ASSERT_EQUAL_STRING(kServer.c_str(), r.storage.server.c_str());
+  TEST_ASSERT_EQUAL(12, (int)r.storage.id);
+  TEST_ASSERT_TRUE(r.app.paired());
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Picker);
+  q = r.expect(Channel::Main, "GET", "/games?limit=12");
+  TEST_ASSERT_EQUAL_STRING(kToken.c_str(), q.bearer.c_str());
+}
+
+void test_pairing_401_restarts_and_tap_abandons() {
+  Rig r(false);
+  r.expect(Channel::Main, "POST", "/pair");
+  r.answer(Channel::Main, 200, pairJson());
+  r.tick(5000);
+  r.expect(Channel::Main, "POST", "/token");
+  r.answer(Channel::Main, 401, "{\"error\":\"gone\"}");
+  TEST_ASSERT_FALSE(r.app.havePairing());
+  r.expect(Channel::Main, "POST", "/pair");
+  r.answer(Channel::Main, 200, pairJson("WXYZ-2345"));
+  // Tapping while the code is live does nothing; after the local countdown it
+  // abandons the code for a fresh one.
+  r.tap(180, 180);
+  TEST_ASSERT_TRUE(r.app.havePairing());
+  r.tick(600000);
+  r.tap(180, 180);
+  TEST_ASSERT_FALSE(r.app.havePairing());
+  r.expect(Channel::Main, "POST", "/pair");
+}
+
+void test_pairing_errors_back_off() {
+  Rig r(false);
+  r.expect(Channel::Main, "POST", "/pair");
+  r.answer(Channel::Main, 503);
+  TEST_ASSERT_TRUE(r.app.backingOff(r.now));
+  HttpRequest q;
+  TEST_ASSERT_FALSE(r.next(Channel::Main, q));
+  r.tick(2000);  // 2 s base, equal jitter => <= 2 s
+  r.expect(Channel::Main, "POST", "/pair");
+  r.answer(Channel::Main, 429, "", 7);
+  r.tick(6000);
+  TEST_ASSERT_FALSE(r.next(Channel::Main, q));
+  r.tick(1000);
+  r.expect(Channel::Main, "POST", "/pair");
+  r.answer(Channel::Main, 200, pairJson());
+  TEST_ASSERT_FALSE(r.app.backingOff(r.now));
+}
+
+void test_token_for_other_server_means_pairing() {
+  FakeStorage st;
+  FakeRng rng;
+  App app(AppConfig(), st, rng);
+  StoredSettings s;
+  s.server = "https://other.example";
+  s.token = kToken;
+  s.tokenServer = kServer;
+  app.begin(s, 0);
+  app.setWifi(WifiState::Up, 0);
+  TEST_ASSERT_FALSE(app.paired());
+  TEST_ASSERT_TRUE(app.screen() == Screen::Pairing);
+  // And a server change from the portal un-pairs too.
+  Rig r;
+  TEST_ASSERT_TRUE(r.app.paired());
+  r.app.setServer("https://new.example", r.now);
+  TEST_ASSERT_FALSE(r.app.paired());
+  r.expect(Channel::Main, "POST", "/pair");
+}
+
+void test_wifi_screens_and_no_requests_offline() {
+  FakeStorage st;
+  FakeRng rng;
+  App app(AppConfig(), st, rng);
+  StoredSettings s;
+  s.server = kServer;
+  app.begin(s, 0);
+  TEST_ASSERT_TRUE(app.screen() == Screen::WifiConnecting);
+  app.setWifi(WifiState::Portal, 0);
+  TEST_ASSERT_TRUE(app.screen() == Screen::WifiSetup);
+  HttpRequest q;
+  uint32_t t;
+  TEST_ASSERT_FALSE(app.nextRequest(Channel::Main, 0, q, t));
+  app.setWifi(WifiState::Up, 0);
+  TEST_ASSERT_TRUE(app.screen() == Screen::Pairing);
+  TEST_ASSERT_TRUE(app.nextRequest(Channel::Main, 0, q, t));
+}
+
+void test_open_game_turn_write_and_poll() {
+  Rig r;
+  r.openGame42();
+  // Opened from the list's data: no read needed, the poll starts at once.
+  HttpRequest p = r.expect(Channel::Poll, "GET", "/games/42?since=v1&wait=25");
+  TEST_ASSERT_EQUAL_STRING(kToken.c_str(), p.bearer.c_str());
+  // Tap seat 3 (wedge centred at 6 o'clock + 2*90 = 12 o'clock -> top).
+  r.tap(180, 40);
+  TEST_ASSERT_EQUAL(103, (int)r.app.selectedPlayer());
+  r.app.onKnob(-1, r.now);
+  r.app.onKnob(-1, r.now + 100);
+  TEST_ASSERT_EQUAL(38, r.app.openSync()->displayLife(2));
+  HttpRequest q;
+  TEST_ASSERT_FALSE(r.next(Channel::Main, q));  // still coalescing
+  r.tick(800);
+  q = r.expect(Channel::Main, "POST", "/games/42/players/103/life");
+  TEST_ASSERT_TRUE(q.body.find("\"delta\":-2") != std::string::npos);
+  // The write's answer is adopted; the outstanding poll is now stale.
+  r.answer(Channel::Main, 200, lifeOk(gameJson(42, "v2", {40, 40, 38, 40})));
+  TEST_ASSERT_TRUE(r.logged("WRITE game=42 player=103 delta=-2"));
+  r.answer(Channel::Poll, 200, "{\"changed\":true,\"game\":" + gameJson(42, "v1b", {40, 40, 40, 40}) + "}");
+  TEST_ASSERT_TRUE(r.logged("POLL_STALE game=42"));
+  TEST_ASSERT_EQUAL(38, r.app.openSync()->displayLife(2));
+  // Next poll carries the write's version, immediately.
+  r.expect(Channel::Poll, "GET", "/games/42?since=v2&wait=25");
+  // A change made elsewhere arrives through the poll.
+  r.answer(Channel::Poll, 200, "{\"changed\":true,\"game\":" + gameJson(42, "v3", {35, 40, 38, 40}) + "}");
+  TEST_ASSERT_EQUAL(35, r.app.openSync()->displayLife(0));
+  r.expect(Channel::Poll, "GET", "/games/42?since=v3&wait=25");
+  r.answer(Channel::Poll, 200, "{\"changed\":false,\"game\":null}");
+  r.expect(Channel::Poll, "GET", "/games/42?since=v3&wait=25");
+}
+
+void test_writes_are_spaced_and_main_is_separate_from_poll() {
+  Rig r;
+  r.openGame42();
+  r.expect(Channel::Poll, "GET", "/games/42?since=v1&wait=25");  // left outstanding
+  r.app.onKnob(1, r.now);
+  r.tap(330, 180);  // seat 2 (9 o'clock + ... ) whichever: a different seat
+  long long second = r.app.selectedPlayer();
+  TEST_ASSERT_TRUE(second != 101);
+  r.app.onKnob(1, r.now);
+  r.tick(800);
+  HttpRequest a = r.expect(Channel::Main, "POST", "/games/42/players/101/life");
+  r.answer(Channel::Main, 503);
+  r.tick(2000);
+  HttpRequest b;
+  TEST_ASSERT_TRUE(r.next(Channel::Main, b));
+  TEST_ASSERT_TRUE(b.path.find("/life") != std::string::npos);
+  r.answer(Channel::Main, 200, lifeOk(gameJson(42, "v2", {41, 40, 40, 40})));
+  HttpRequest c;
+  TEST_ASSERT_FALSE(r.next(Channel::Main, c));  // 250 ms spacing
+  r.tick(250);
+  TEST_ASSERT_TRUE(r.next(Channel::Main, c));
+  TEST_ASSERT_TRUE(c.path.find("/life") != std::string::npos);
+  TEST_ASSERT_TRUE(c.path != b.path || c.body == a.body);
+}
+
+void test_finished_by_poll_and_409() {
+  Rig r;
+  r.openGame42();
+  r.expect(Channel::Poll, "GET", "/games/42?since=v1&wait=25");
+  r.app.onKnob(-3, r.now);
+  r.tick(800);
+  r.expect(Channel::Main, "POST", "/games/42/players/101/life");
+  r.answer(Channel::Main, 409, "{\"error\":\"finished\",\"code\":\"game_finished\"}");
+  TEST_ASSERT_TRUE(r.logged("DROPPED kind=game game=42 player=101 delta=-3 code=game_finished"));
+  // 409: re-read the game (on the main connection).
+  r.expect(Channel::Main, "GET", "/games/42?wait=0");
+  r.answer(Channel::Main, 200,
+           "{\"changed\":true,\"game\":" + gameJson(42, "v9", {0, 12, 3, 40}, "finished",
+                                                    {"loss", "loss", "loss", "win"}) + "}");
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Finished);
+  TEST_ASSERT_TRUE(r.logged("FINISHED game=42 results=loss,loss,loss,win"));
+  HttpRequest q;
+  r.answer(Channel::Poll, 200, "{\"changed\":false,\"game\":null}");
+  TEST_ASSERT_FALSE(r.next(Channel::Poll, q));  // a finished game is never polled
+  // Knob picks "Rematch", tap starts it.
+  r.app.onKnob(1, r.now);
+  r.tap(180, 180);
+  q = r.expect(Channel::Main, "POST", "/games");
+  TEST_ASSERT_EQUAL_STRING("{\"from_game_id\":42}", q.body.c_str());
+  r.answer(Channel::Main, 201, "{\"game\":" + gameJson(43, "n1", {40, 40, 40, 40}) + "}");
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Game);
+  TEST_ASSERT_EQUAL(43, (int)r.app.openGameId());
+}
+
+void test_game_deleted_404() {
+  Rig r;
+  r.openGame42();
+  r.expect(Channel::Poll, "GET", "/games/42?since=v1&wait=25");
+  r.answer(Channel::Poll, 404, "{\"error\":\"not found\"}");
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Picker);
+  TEST_ASSERT_EQUAL_STRING("That game was deleted", r.app.message(r.now).c_str());
+  TEST_ASSERT_TRUE(r.logged("GAME_GONE game=42"));
+  r.expect(Channel::Main, "GET", "/games?limit=12");
+}
+
+void test_write_404_rereads_then_gone() {
+  Rig r;
+  r.openGame42();
+  r.app.onKnob(2, r.now);
+  r.tick(800);
+  r.expect(Channel::Main, "POST", "/games/42/players/101/life");
+  r.answer(Channel::Main, 404);
+  r.expect(Channel::Main, "GET", "/games/42?wait=0");
+  r.answer(Channel::Main, 404);
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Picker);
+}
+
+void test_401_anywhere_wipes_and_repairs() {
+  for (int where = 0; where < 3; where++) {
+    Rig r;
+    r.openGame42();
+    r.app.onKnob(2, r.now);
+    r.tick(800);
+    if (where == 0) {
+      r.expect(Channel::Poll, "GET", "/games/42?since=v1&wait=25");
+      r.answer(Channel::Poll, 401);
+    } else if (where == 1) {
+      r.expect(Channel::Main, "POST", "/games/42/players/101/life");
+      r.answer(Channel::Main, 401);
+    } else {
+      r.gesture(GestureType::LongPress);  // back to the picker; the change keeps draining
+      TEST_ASSERT_TRUE(r.app.screen() == Screen::Picker);
+      r.expect(Channel::Main, "POST", "/games/42/players/101/life");
+      r.answer(Channel::Main, 503);
+      r.tick(2000);
+      r.expect(Channel::Main, "POST", "/games/42/players/101/life");  // writes go before the list
+      r.answer(Channel::Main, 200, lifeOk(gameJson(42, "v2", {42, 40, 40, 40})));
+      r.expect(Channel::Main, "GET", "/games?limit=12");
+      r.answer(Channel::Main, 401);
+    }
+    TEST_ASSERT_EQUAL(1, r.storage.clears);
+    TEST_ASSERT_FALSE(r.app.paired());
+    TEST_ASSERT_EQUAL(0, (int)r.app.unsentChanges());
+    TEST_ASSERT_TRUE(r.app.screen() == Screen::Pairing);
+    TEST_ASSERT_TRUE(r.logged("UNAUTHORIZED"));
+    r.tick(1);
+    r.expect(Channel::Main, "POST", "/pair");
+  }
+}
+
+void test_answer_from_old_credential_is_ignored() {
+  Rig r;
+  r.openGame42();
+  r.expect(Channel::Poll, "GET", "/games/42?since=v1&wait=25");
+  r.app.onKnob(1, r.now);
+  r.tick(800);
+  r.expect(Channel::Main, "POST", "/games/42/players/101/life");
+  r.answer(Channel::Main, 401);
+  size_t n = r.logs.size();
+  r.answer(Channel::Poll, 200, "{\"changed\":true,\"game\":" + gameJson(42, "v5", {1, 1, 1, 1}) + "}");
+  TEST_ASSERT_EQUAL((int)n, (int)r.logs.size());
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Pairing);
+}
+
+void test_offline_buffers_and_replays() {
+  Rig r;
+  r.openGame42();
+  r.app.setWifi(WifiState::Connecting, r.now);
+  for (int i = 0; i < 5; i++) r.app.onKnob(-1, r.now + i * 100);
+  r.tick(1500);
+  for (int i = 0; i < 3; i++) r.app.onKnob(-1, r.now + i * 100);
+  r.tick(1000);
+  HttpRequest q;
+  TEST_ASSERT_FALSE(r.next(Channel::Main, q));
+  TEST_ASSERT_FALSE(r.next(Channel::Poll, q));
+  TEST_ASSERT_EQUAL(32, r.app.openSync()->displayLife(0));
+  TEST_ASSERT_EQUAL(1, (int)r.app.unsentChanges());
+  r.app.setWifi(WifiState::Up, r.now);
+  q = r.expect(Channel::Main, "POST", "/games/42/players/101/life");
+  TEST_ASSERT_TRUE(q.body.find("\"delta\":-5") != std::string::npos);
+  // Meanwhile someone else took 10 off in the app: deltas compose.
+  r.answer(Channel::Main, 200, lifeOk(gameJson(42, "v2", {25, 40, 40, 40})));
+  TEST_ASSERT_EQUAL(22, r.app.openSync()->displayLife(0));
+  r.tick(250);
+  q = r.expect(Channel::Main, "POST", "/games/42/players/101/life");
+  TEST_ASSERT_TRUE(q.body.find("\"delta\":-3") != std::string::npos);
+}
+
+void test_new_game_form_and_start_not_resent() {
+  Rig r;
+  r.expect(Channel::Main, "GET", "/games?limit=12");
+  r.answer(Channel::Main, 200, "{\"games\":[]}");
+  TEST_ASSERT_EQUAL(0, r.app.pickerFocus());  // "New game" is the only item
+  r.tap(180, 180);
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::NewGame);
+  r.app.onKnob(2, r.now);  // players 4 -> 6
+  r.tap(180, kFormRowY[1]);  // focus life
+  r.app.onKnob(-4, r.now);  // 40 -> 20
+  r.tap(180, kFormRowY[2]);
+  r.app.onKnob(-1, r.now);  // Commander -> none
+  TEST_ASSERT_EQUAL(6, r.app.form().players);
+  TEST_ASSERT_EQUAL(20, r.app.form().life);
+  r.tap(180, kFormRowY[3]);
+  HttpRequest q = r.expect(Channel::Main, "POST", "/games");
+  TEST_ASSERT_EQUAL_STRING("{\"player_count\":6,\"starting_life\":20}", q.body.c_str());
+  r.answer(Channel::Main, 500);
+  // Not idempotent: back to the list (which shows any new game), never resent.
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Picker);
+  r.tick(10000);
+  q = r.expect(Channel::Main, "GET", "/games?limit=12");
+  TEST_ASSERT_TRUE(r.logged("START_FAILED http=500"));
+}
+
+void test_start_429_is_retried() {
+  Rig r;
+  r.expect(Channel::Main, "GET", "/games?limit=12");
+  r.answer(Channel::Main, 200, "{\"games\":[]}");
+  r.tap(180, 180);
+  r.tap(180, kFormRowY[3]);
+  r.expect(Channel::Main, "POST", "/games");
+  r.answer(Channel::Main, 429, "", 2);
+  r.tick(2000);
+  r.expect(Channel::Main, "POST", "/games");
+  r.answer(Channel::Main, 422, "{\"error\":\"too many games\"}");
+  TEST_ASSERT_EQUAL_STRING("too many games", r.app.message(r.now).c_str());
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::NewGame);
+}
+
+void test_back_keeps_draining_and_settings() {
+  Rig r;
+  r.openGame42();
+  r.app.onKnob(4, r.now);
+  r.gesture(GestureType::SwipeRight);  // back: freezes the run at once
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Picker);
+  HttpRequest q = r.expect(Channel::Main, "POST", "/games/42/players/101/life");
+  TEST_ASSERT_TRUE(q.body.find("\"delta\":4") != std::string::npos);
+  r.answer(Channel::Main, 200, lifeOk(gameJson(42, "v2", {44, 40, 40, 40})));
+  TEST_ASSERT_EQUAL(0, (int)r.app.unsentChanges());
+  // Long press on the picker opens settings; "Wi-Fi & server" asks for the portal.
+  r.gesture(GestureType::LongPress);
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Settings);
+  r.tap(180, 170);
+  TEST_ASSERT_TRUE(r.app.takePortalRequest());
+  TEST_ASSERT_FALSE(r.app.takePortalRequest());
+  r.gesture(GestureType::LongPress);
+  r.app.onKnob(1, r.now);  // "Forget pairing"
+  r.tap(180, 220);
+  TEST_ASSERT_FALSE(r.app.paired());
+  TEST_ASSERT_EQUAL(1, r.storage.clears);
+}
+
+void test_step_life() {
+  TEST_ASSERT_EQUAL(45, stepLife(40, 1));
+  TEST_ASSERT_EQUAL(20, stepLife(40, -4));
+  TEST_ASSERT_EQUAL(9, stepLife(10, -1));
+  TEST_ASSERT_EQUAL(1, stepLife(3, -10));
+  TEST_ASSERT_EQUAL(15, stepLife(10, 1));
+  TEST_ASSERT_EQUAL(10, stepLife(9, 1));
+  TEST_ASSERT_EQUAL(9999, stepLife(9995, 10));
+  TEST_ASSERT_EQUAL(25, stepLife(23, 1));  // snaps onto the 5s
+}
+
+int main(int, char**) {
+  UNITY_BEGIN();
+  RUN_TEST(test_pairing_flow);
+  RUN_TEST(test_pairing_401_restarts_and_tap_abandons);
+  RUN_TEST(test_pairing_errors_back_off);
+  RUN_TEST(test_token_for_other_server_means_pairing);
+  RUN_TEST(test_wifi_screens_and_no_requests_offline);
+  RUN_TEST(test_open_game_turn_write_and_poll);
+  RUN_TEST(test_writes_are_spaced_and_main_is_separate_from_poll);
+  RUN_TEST(test_finished_by_poll_and_409);
+  RUN_TEST(test_game_deleted_404);
+  RUN_TEST(test_write_404_rereads_then_gone);
+  RUN_TEST(test_401_anywhere_wipes_and_repairs);
+  RUN_TEST(test_answer_from_old_credential_is_ignored);
+  RUN_TEST(test_offline_buffers_and_replays);
+  RUN_TEST(test_new_game_form_and_start_not_resent);
+  RUN_TEST(test_start_429_is_retried);
+  RUN_TEST(test_back_keeps_draining_and_settings);
+  RUN_TEST(test_step_life);
+  return UNITY_END();
+}

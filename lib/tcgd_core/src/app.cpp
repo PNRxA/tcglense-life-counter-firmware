@@ -1,0 +1,882 @@
+#include "app.h"
+
+#include <algorithm>
+
+#include "url.h"
+
+namespace tcgd {
+
+const char* const kFormats[] = {"", "Commander", "Standard", "Brawl"};
+
+int stepLife(int life, int steps) {
+  int v = life;
+  int n = steps < 0 ? -steps : steps;
+  for (int i = 0; i < n; i++) {
+    if (steps > 0) v += v < 10 ? 1 : 5;
+    else v -= v <= 10 ? 1 : 5;
+    if (v > 10 && v % 5 != 0 && steps > 0) v -= v % 5;  // snap onto the 5s grid going up
+    if (v < kStartLifeMin) v = kStartLifeMin;
+    if (v > kStartLifeMax) v = kStartLifeMax;
+  }
+  return v;
+}
+
+const char* screenName(Screen s) {
+  switch (s) {
+    case Screen::WifiSetup: return "wifi-setup";
+    case Screen::WifiConnecting: return "wifi-connecting";
+    case Screen::Pairing: return "pairing";
+    case Screen::Picker: return "picker";
+    case Screen::NewGame: return "new-game";
+    case Screen::Game: return "game";
+    case Screen::Finished: return "finished";
+    case Screen::Settings: return "settings";
+  }
+  return "?";
+}
+
+namespace {
+
+std::string livesOf(const DeviceGame& g) {
+  std::string s;
+  for (size_t i = 0; i < g.players.size(); i++) {
+    if (i) s += ",";
+    s += std::to_string(g.players[i].life);
+  }
+  return s;
+}
+
+const char* resultName(SeatResult r) {
+  switch (r) {
+    case SeatResult::None: return "none";
+    case SeatResult::Win: return "win";
+    case SeatResult::Loss: return "loss";
+    case SeatResult::Draw: return "draw";
+    case SeatResult::Unknown: return "?";
+  }
+  return "?";
+}
+
+const char* noticeName(SyncNotice::Kind k) {
+  switch (k) {
+    case SyncNotice::Kind::DroppedStale: return "stale";
+    case SyncNotice::Kind::DroppedRejected: return "rejected";
+    case SyncNotice::Kind::DroppedGame: return "game";
+    case SyncNotice::Kind::DroppedFinished: return "finished";
+    case SyncNotice::Kind::DroppedSeatGone: return "seat-gone";
+  }
+  return "?";
+}
+
+}  // namespace
+
+App::App(const AppConfig& cfg, Storage& storage, Rng& rng, Logger log)
+    : cfg_(cfg), storage_(storage), rng_(rng), log_(std::move(log)), ids_(rng) {}
+
+void App::log(const std::string& s) {
+  if (log_) log_(s);
+}
+
+void App::toast(const std::string& m, uint64_t nowMs) {
+  message_ = m;
+  messageUntil_ = nowMs + cfg_.messageMs;
+  touch();
+}
+
+void App::setScreen(Screen s) {
+  if (s != screen_) {
+    screen_ = s;
+    touch();
+  }
+}
+
+bool App::paired() const {
+  return isValidDeviceToken(settings_.token) && settings_.tokenServer == settings_.server && !settings_.server.empty();
+}
+
+Screen App::screen() const {
+  if (wifi_ == WifiState::Portal) return Screen::WifiSetup;
+  if (!everOnline_) return Screen::WifiConnecting;
+  if (!paired() && screen_ != Screen::Settings) return Screen::Pairing;
+  return screen_;
+}
+
+void App::begin(const StoredSettings& s, uint64_t nowMs) {
+  settings_ = s;
+  if (!paired()) {
+    // A token for another server (or a malformed one) is useless here.
+    settings_.token.clear();
+    settings_.deviceId = 0;
+    settings_.deviceName.clear();
+  }
+  screen_ = paired() ? Screen::Picker : Screen::Pairing;
+  listStale_ = true;
+  (void)nowMs;
+  touch();
+}
+
+void App::setServer(const std::string& url, uint64_t nowMs) {
+  if (url == settings_.server) return;
+  settings_.server = url;
+  credGen_++;
+  syncs_.clear();
+  openGameId_ = 0;
+  pairing_ = Pairing();
+  games_.clear();
+  gamesLoaded_ = false;
+  start_ = StartRequest();
+  for (int i = 0; i < 2; i++) {
+    backoff_[i].reset();
+    gate_[i] = 0;
+    failing_[i] = false;
+  }
+  if (!paired()) {
+    settings_.token.clear();
+    settings_.deviceId = 0;
+    settings_.deviceName.clear();
+    log("SERVER url=" + url + " paired=false");
+  } else {
+    log("SERVER url=" + url + " paired=true");
+  }
+  screen_ = paired() ? Screen::Picker : Screen::Pairing;
+  listStale_ = true;
+  toast("Server: " + url, nowMs);
+}
+
+void App::setWifi(WifiState st, uint64_t nowMs) {
+  if (st == wifi_) return;
+  WifiState prev = wifi_;
+  wifi_ = st;
+  if (st == WifiState::Up) {
+    everOnline_ = true;
+    // Back online: try at once (the backoff counters keep their history).
+    gate_[0] = gate_[1] = nowMs;
+    if (prev != WifiState::Up) log("WIFI up");
+  } else {
+    log(st == WifiState::Portal ? "WIFI portal" : "WIFI down");
+  }
+  touch();
+}
+
+void App::setPortalInfo(const std::string& ssid, const std::string& password, const std::string& ip) {
+  portalSsid_ = ssid;
+  portalPassword_ = password;
+  portalIp_ = ip;
+  touch();
+}
+
+bool App::takePortalRequest() {
+  bool v = portalRequested_;
+  portalRequested_ = false;
+  return v;
+}
+
+uint32_t App::pairSecondsLeft(uint64_t nowMs) const {
+  if (!pairing_.active) return 0;
+  uint64_t el = (nowMs - pairing_.startedMs) / 1000;
+  return el >= pairing_.info.expiresInSec ? 0 : (uint32_t)(pairing_.info.expiresInSec - el);
+}
+
+const GameSync* App::openSync() const {
+  for (const auto& s : syncs_)
+    if (s->gameId() == openGameId_ && openGameId_ != 0) return s.get();
+  return nullptr;
+}
+
+GameSync* App::syncFor(long long gameId) {
+  for (auto& s : syncs_)
+    if (s->gameId() == gameId) return s.get();
+  return nullptr;
+}
+
+GameSync& App::ensureSync(long long gameId) {
+  GameSync* s = syncFor(gameId);
+  if (s) return *s;
+  syncs_.emplace_back(new GameSync(gameId));
+  syncs_.back()->ids = &ids_;
+  return *syncs_.back();
+}
+
+int App::selectedSeatIndex() const {
+  const GameSync* s = openSync();
+  if (!s || !s->hasGame()) return -1;
+  return s->game().seatIndexOf(selected_);
+}
+
+bool App::backingOff(uint64_t) const { return failing_[0] || failing_[1]; }
+
+size_t App::unsentChanges() const {
+  size_t n = 0;
+  for (const auto& s : syncs_) n += s->bufferedCount();
+  return n;
+}
+
+const std::string& App::message(uint64_t nowMs) const {
+  return nowMs < messageUntil_ ? message_ : noMessage_;
+}
+
+// ---- network bookkeeping ----------------------------------------------------------
+
+void App::netOk(Channel ch) {
+  int i = (int)ch;
+  backoff_[i].reset();
+  if (failing_[i]) {
+    failing_[i] = false;
+    touch();
+  }
+}
+
+void App::netFail(Channel ch, const char* what, const HttpResponse& r, uint64_t nowMs) {
+  int i = (int)ch;
+  if (r.status == 429) {
+    uint32_t s = r.retryAfterSec ? r.retryAfterSec : 5;
+    gate_[i] = nowMs + (uint64_t)s * 1000;
+    log(std::string("RATE_LIMITED op=") + what + " retry_after=" + std::to_string(s));
+    return;
+  }
+  uint32_t d = backoff_[i].nextDelayMs(rng_.next32());
+  gate_[i] = nowMs + d;
+  if (!failing_[i]) {
+    failing_[i] = true;
+    touch();
+  }
+  log(std::string("RETRY op=") + what + " http=" + std::to_string(r.status) + " delay_ms=" + std::to_string(d) +
+      (r.error.empty() ? "" : " error=\"" + r.error + "\""));
+}
+
+void App::wipeCredential(const std::string& why, uint64_t nowMs) {
+  size_t dropped = unsentChanges();
+  log("UNAUTHORIZED why=\"" + why + "\" dropped=" + std::to_string(dropped));
+  storage_.clearCredential();
+  settings_.token.clear();
+  settings_.tokenServer.clear();
+  settings_.deviceId = 0;
+  settings_.deviceName.clear();
+  credGen_++;
+  syncs_.clear();
+  openGameId_ = 0;
+  needRead_ = false;
+  pairing_ = Pairing();
+  games_.clear();
+  gamesLoaded_ = false;
+  start_ = StartRequest();
+  screen_ = Screen::Pairing;
+  gate_[0] = gate_[1] = nowMs;
+  toast(why, nowMs);
+}
+
+// ---- games --------------------------------------------------------------------------
+
+void App::drainNotices(GameSync& s, uint64_t nowMs) {
+  for (const SyncNotice& n : s.takeNotices()) {
+    log("DROPPED kind=" + std::string(noticeName(n.kind)) + " game=" + std::to_string(s.gameId()) +
+        " player=" + std::to_string(n.playerId) + " delta=" + std::to_string(n.delta) +
+        (n.code.empty() ? "" : " code=" + n.code));
+    switch (n.kind) {
+      case SyncNotice::Kind::DroppedStale: toast("An unsent change (12 h old) was dropped", nowMs); break;
+      case SyncNotice::Kind::DroppedRejected: toast("The server refused a change", nowMs); break;
+      case SyncNotice::Kind::DroppedGame: toast("Unsent changes were dropped", nowMs); break;
+      case SyncNotice::Kind::DroppedFinished: toast("Game over - unsent changes dropped", nowMs); break;
+      case SyncNotice::Kind::DroppedSeatGone: toast("A seat was removed in the app", nowMs); break;
+    }
+  }
+}
+
+void App::adopted(GameSync& s, const char* src) {
+  const DeviceGame& g = s.game();
+  log("GAME id=" + std::to_string(g.id) + " version=" + g.version + " status=" +
+      (g.finished() ? "finished" : "active") + " lives=" + livesOf(g) + " src=" + src);
+  if (s.gameId() == openGameId_) {
+    int n = (int)g.players.size();
+    if (n != layoutSeats_) {
+      layout_ = layoutFor(n);
+      layoutSeats_ = n;
+    }
+    if (g.seatIndexOf(selected_) < 0) selected_ = g.players.empty() ? 0 : g.players[0].id;
+    if (g.finished() && (screen_ == Screen::Game)) {
+      std::string res;
+      for (size_t i = 0; i < g.players.size(); i++) res += (i ? "," : "") + std::string(resultName(g.players[i].result));
+      log("FINISHED game=" + std::to_string(g.id) + " results=" + res);
+      finishedRematch_ = false;
+      screen_ = Screen::Finished;
+    }
+  }
+  touch();
+}
+
+void App::openGame(long long gameId, const DeviceGame* known, uint64_t nowMs) {
+  GameSync& s = ensureSync(gameId);
+  openGameId_ = gameId;
+  layoutSeats_ = 0;
+  selected_ = 0;
+  if (known && !s.hasGame()) {
+    s.adopt(*known);
+    needRead_ = false;
+  } else {
+    // A sync we already had (changes still draining): its game may be older
+    // or newer than the list's; versions aren't ordered, so read it afresh.
+    needRead_ = true;
+  }
+  screen_ = Screen::Game;
+  log("OPEN game=" + std::to_string(gameId));
+  if (s.hasGame()) adopted(s, known && !needRead_ ? "list" : "cache");
+  drainNotices(s, nowMs);
+  touch();
+}
+
+void App::toPicker(uint64_t) {
+  screen_ = Screen::Picker;
+  listStale_ = true;
+  touch();
+}
+
+void App::leaveGame(uint64_t nowMs) {
+  if (GameSync* s = syncFor(openGameId_)) s->freezeAll(nowMs);  // keeps draining in the background
+  openGameId_ = 0;
+  needRead_ = false;
+  toPicker(nowMs);
+}
+
+void App::gameGone(long long gameId, uint64_t nowMs) {
+  log("GAME_GONE game=" + std::to_string(gameId));
+  if (GameSync* s = syncFor(gameId)) {
+    s->dropAll(SyncNotice::Kind::DroppedGame);
+    drainNotices(*s, nowMs);
+  }
+  if (openGameId_ == gameId) {
+    openGameId_ = 0;
+    needRead_ = false;
+    toPicker(nowMs);
+    toast("That game was deleted", nowMs);
+  }
+  games_.erase(std::remove_if(games_.begin(), games_.end(), [&](const DeviceGame& g) { return g.id == gameId; }),
+               games_.end());
+  reapSyncs();
+}
+
+void App::reapSyncs() {
+  syncs_.erase(std::remove_if(syncs_.begin(), syncs_.end(),
+                              [&](const std::unique_ptr<GameSync>& s) {
+                                if (s->gameId() == openGameId_) return false;
+                                if (s->anyPending() || s->anySending()) return false;
+                                for (const auto& o : out_)
+                                  if (o.op != Op::None && o.gameId == s->gameId()) return false;
+                                return true;
+                              }),
+               syncs_.end());
+}
+
+void App::requestStart(const std::string& body, uint64_t nowMs) {
+  if (start_.pending || start_.inFlight) return;
+  start_.pending = true;
+  start_.body = body;
+  start_.notBeforeMs = nowMs;
+  touch();
+}
+
+bool App::pollWanted() const {
+  if (!paired() || screen_ != Screen::Game || needRead_) return false;
+  const GameSync* s = openSync();
+  return s && s->hasGame() && !s->game().finished();
+}
+
+// ---- tick ---------------------------------------------------------------------------
+
+void App::tick(uint64_t nowMs) {
+  for (auto& s : syncs_) {
+    size_t before = s->bufferedCount() + s->frozenCount();
+    s->tick(nowMs);
+    drainNotices(*s, nowMs);
+    if (s->bufferedCount() + s->frozenCount() != before) touch();
+  }
+  reapSyncs();
+  if (screen_ == Screen::Picker && paired() && nowMs - listAtMs_ >= cfg_.listRefreshMs) listStale_ = true;
+  // Repaint once a second for the pairing countdown, and when a toast expires.
+  if (screen() == Screen::Pairing && nowMs / 1000 != lastSecond_) {
+    lastSecond_ = nowMs / 1000;
+    touch();
+  }
+  if (!message_.empty() && nowMs >= messageUntil_) {
+    message_.clear();
+    touch();
+  }
+}
+
+// ---- requests -----------------------------------------------------------------------
+
+bool App::nextRequest(Channel ch, uint64_t nowMs, HttpRequest& req, uint32_t& timeoutMs) {
+  int i = (int)ch;
+  if (wifi_ != WifiState::Up) return false;
+  if (out_[i].op != Op::None) return false;
+  if (nowMs < gate_[i]) return false;
+  if (settings_.server.empty()) return false;
+  Outstanding o;
+  o.credGen = credGen_;
+  req = HttpRequest();
+
+  if (ch == Channel::Poll) {
+    if (!pollWanted()) return false;
+    GameSync* s = syncFor(openGameId_);
+    o.op = Op::Poll;
+    o.gameId = openGameId_;
+    o.epoch = s->epoch();
+    req.method = "GET";
+    req.path = gamePath(openGameId_, s->game().version, kPollWaitSeconds);
+    req.bearer = settings_.token;
+    timeoutMs = cfg_.pollTimeoutMs;
+    out_[i] = o;
+    return true;
+  }
+
+  timeoutMs = cfg_.mainTimeoutMs;
+  if (!paired()) {
+    if (!pairing_.active) {
+      o.op = Op::Pair;
+      req.method = "POST";
+      req.path = pairPath();
+      req.body = pairRequestBody(cfg_.model, cfg_.firmware);
+    } else if (nowMs >= pairing_.nextPollMs) {
+      o.op = Op::Token;
+      req.method = "POST";
+      req.path = tokenPath();
+      req.body = tokenRequestBody(pairing_.info.deviceSecret);
+    } else {
+      return false;
+    }
+    out_[i] = o;
+    return true;
+  }
+
+  req.bearer = settings_.token;
+  if (start_.pending && nowMs >= start_.notBeforeMs) {
+    start_.pending = false;
+    start_.inFlight = true;
+    o.op = Op::Start;
+    req.method = "POST";
+    req.path = startGamePath();
+    req.body = start_.body;
+    out_[i] = o;
+    touch();
+    return true;
+  }
+  if (needRead_ && openGameId_ != 0) {
+    o.op = Op::Read;
+    o.gameId = openGameId_;
+    req.method = "GET";
+    req.path = gamePath(openGameId_, "", 0);
+    out_[i] = o;
+    return true;
+  }
+  if (!anyWrite_ || nowMs - lastWriteMs_ >= cfg_.minWriteSpacingMs) {
+    // The open game first, then games left with changes still to send.
+    std::vector<GameSync*> order;
+    if (GameSync* s = syncFor(openGameId_)) order.push_back(s);
+    for (auto& s : syncs_)
+      if (s->gameId() != openGameId_) order.push_back(s.get());
+    for (GameSync* s : order) {
+      WriteRequest w;
+      if (!s->nextWrite(nowMs, w)) continue;
+      o.op = Op::Write;
+      o.gameId = w.gameId;
+      o.write = w;
+      req.method = "POST";
+      req.path = lifePath(w.gameId, w.playerId);
+      req.body = w.body;
+      lastWriteMs_ = nowMs;
+      anyWrite_ = true;
+      out_[i] = o;
+      return true;
+    }
+  }
+  if (screen_ == Screen::Picker && listStale_) {
+    o.op = Op::List;
+    req.method = "GET";
+    req.path = gamesPath(cfg_.listLimit);
+    listStale_ = false;
+    listAtMs_ = nowMs;
+    out_[i] = o;
+    return true;
+  }
+  return false;
+}
+
+void App::onResponse(Channel ch, const HttpResponse& r, uint64_t nowMs) {
+  Outstanding o = out_[(int)ch];
+  out_[(int)ch] = Outstanding();
+  if (o.op == Op::None) return;
+  if (o.credGen != credGen_) {
+    // Sent under a credential (or server) we no longer have: meaningless now.
+    if (o.op == Op::Start) start_.inFlight = false;
+    return;
+  }
+  if (ch == Channel::Poll) handlePoll(o, r, nowMs);
+  else handleMain(o, r, nowMs);
+  reapSyncs();
+}
+
+void App::handlePoll(Outstanding& o, const HttpResponse& r, uint64_t nowMs) {
+  HttpOutcome oc = classifyStatus(r.status);
+  if (oc == HttpOutcome::Unauthorized) return wipeCredential("This device was removed - pair it again", nowMs);
+  if (oc == HttpOutcome::NotFound) {
+    netOk(Channel::Poll);
+    return gameGone(o.gameId, nowMs);
+  }
+  if (oc != HttpOutcome::Ok) return netFail(Channel::Poll, "poll", r, nowMs);
+  PollResult p;
+  std::string err;
+  if (!parsePollResponse(r.body.data(), r.body.size(), p, err)) {
+    HttpResponse e = r;
+    e.error = err;
+    return netFail(Channel::Poll, "poll", e, nowMs);
+  }
+  netOk(Channel::Poll);
+  if (!p.changed) return;
+  GameSync* s = syncFor(o.gameId);
+  if (!s || p.game.id != o.gameId) return;
+  if (s->epoch() != o.epoch) {
+    // A write's answer was adopted after this poll was sent: this answer may
+    // be older than what we hold. Drop it; the next poll (sent at once with
+    // the newer version) answers immediately if anything is still different.
+    log("POLL_STALE game=" + std::to_string(o.gameId));
+    return;
+  }
+  s->adopt(p.game);
+  adopted(*s, "poll");
+  drainNotices(*s, nowMs);
+}
+
+void App::handleMain(Outstanding& o, const HttpResponse& r, uint64_t nowMs) {
+  HttpOutcome oc = classifyStatus(r.status);
+  std::string err;
+  switch (o.op) {
+    case Op::Pair: {
+      PairInfo p;
+      if (oc == HttpOutcome::Ok && parsePairResponse(r.body.data(), r.body.size(), p, err)) {
+        netOk(Channel::Main);
+        pairing_.active = true;
+        pairing_.info = p;
+        pairing_.startedMs = nowMs;
+        pairing_.nextPollMs = nowMs + (uint64_t)p.intervalSec * 1000;
+        log("PAIR code=" + p.userCode + " url=" + p.verificationUrl + " expires_in=" +
+            std::to_string(p.expiresInSec) + " interval=" + std::to_string(p.intervalSec));
+        touch();
+        return;
+      }
+      HttpResponse e = r;
+      if (!err.empty()) e.error = err;
+      return netFail(Channel::Main, "pair", e, nowMs);
+    }
+    case Op::Token: {
+      if (oc == HttpOutcome::Unauthorized) {
+        // Only the server ends a pairing (approval re-arms its expiry), so
+        // this - never our own countdown - is what starts a new code.
+        netOk(Channel::Main);
+        log("PAIR_EXPIRED");
+        pairing_ = Pairing();
+        touch();
+        return;
+      }
+      TokenInfo t;
+      if (oc != HttpOutcome::Ok || !parseTokenResponse(r.body.data(), r.body.size(), t, err)) {
+        HttpResponse e = r;
+        if (!err.empty()) e.error = err;
+        return netFail(Channel::Main, "token", e, nowMs);
+      }
+      netOk(Channel::Main);
+      if (t.status == TokenStatus::Pending) {
+        pairing_.nextPollMs = nowMs + (uint64_t)pairing_.info.intervalSec * 1000;
+        return;
+      }
+      // Shown exactly once: persist it before anything else.
+      storage_.saveCredential(t.token, settings_.server, t.deviceId, t.name);
+      settings_.token = t.token;
+      settings_.tokenServer = settings_.server;
+      settings_.deviceId = t.deviceId;
+      settings_.deviceName = t.name;
+      credGen_++;
+      pairing_ = Pairing();
+      log("APPROVED device_id=" + std::to_string(t.deviceId) + " name=\"" + t.name + "\"");
+      screen_ = Screen::Picker;
+      listStale_ = true;
+      toast(t.name.empty() ? std::string("Paired!") : "Paired as " + t.name, nowMs);
+      return;
+    }
+    case Op::List: {
+      if (oc == HttpOutcome::Unauthorized) return wipeCredential("This device was removed - pair it again", nowMs);
+      std::vector<DeviceGame> list;
+      if (oc != HttpOutcome::Ok || !parseGamesResponse(r.body.data(), r.body.size(), list, err)) {
+        listStale_ = true;
+        HttpResponse e = r;
+        if (!err.empty()) e.error = err;
+        return netFail(Channel::Main, "list", e, nowMs);
+      }
+      netOk(Channel::Main);
+      games_.swap(list);
+      gamesLoaded_ = true;
+      if (pickerFocus_ > (int)games_.size()) pickerFocus_ = (int)games_.size();
+      std::string ids;
+      for (size_t i = 0; i < games_.size(); i++) ids += (i ? "," : "") + std::to_string(games_[i].id);
+      log("GAMES n=" + std::to_string(games_.size()) + " ids=" + ids);
+      touch();
+      return;
+    }
+    case Op::Start: {
+      start_.inFlight = false;
+      touch();
+      if (oc == HttpOutcome::Unauthorized) return wipeCredential("This device was removed - pair it again", nowMs);
+      DeviceGame g;
+      if (oc == HttpOutcome::Ok && parseGameEnvelope(r.body.data(), r.body.size(), g, err)) {
+        netOk(Channel::Main);
+        log("STARTED game=" + std::to_string(g.id) + " seats=" + std::to_string(g.players.size()));
+        openGame(g.id, &g, nowMs);
+        return;
+      }
+      ApiError ae = parseError(r.body.data(), r.body.size());
+      log("START_FAILED http=" + std::to_string(r.status) + (ae.code.empty() ? "" : " code=" + ae.code));
+      if (oc == HttpOutcome::RateLimited) {
+        // Refused before it ran: safe to send again after Retry-After.
+        start_.pending = true;
+        start_.notBeforeMs = nowMs + (uint64_t)(r.retryAfterSec ? r.retryAfterSec : 5) * 1000;
+        toast("Server busy - retrying", nowMs);
+        return;
+      }
+      if (oc == HttpOutcome::Unprocessable) {
+        netOk(Channel::Main);
+        toast(ae.message.empty() ? std::string("The server refused the new game") : ae.message, nowMs);
+        return;
+      }
+      if (oc == HttpOutcome::NotFound) {
+        netOk(Channel::Main);
+        toast("That game is gone", nowMs);
+        toPicker(nowMs);
+        return;
+      }
+      // Not idempotent: an unanswered start may have happened. Never resend;
+      // re-list - a new game would be the newest.
+      toast("Couldn't confirm the new game - check the list", nowMs);
+      toPicker(nowMs);
+      if (oc == HttpOutcome::Ok) {
+        listStale_ = true;  // created, but the answer didn't parse
+        return;
+      }
+      return netFail(Channel::Main, "start", r, nowMs);
+    }
+    case Op::Read: {
+      if (oc == HttpOutcome::Unauthorized) return wipeCredential("This device was removed - pair it again", nowMs);
+      if (oc == HttpOutcome::NotFound) {
+        netOk(Channel::Main);
+        if (o.gameId == openGameId_) needRead_ = false;
+        return gameGone(o.gameId, nowMs);
+      }
+      PollResult p;
+      if (oc != HttpOutcome::Ok || !parsePollResponse(r.body.data(), r.body.size(), p, err) || !p.changed ||
+          p.game.id != o.gameId) {
+        HttpResponse e = r;
+        if (!err.empty()) e.error = err;
+        return netFail(Channel::Main, "read", e, nowMs);
+      }
+      netOk(Channel::Main);
+      if (o.gameId == openGameId_) needRead_ = false;
+      if (GameSync* s = syncFor(o.gameId)) {
+        s->adopt(p.game);
+        adopted(*s, "read");
+        drainNotices(*s, nowMs);
+      }
+      return;
+    }
+    case Op::Write: {
+      GameSync* s = syncFor(o.gameId);
+      if (!s) {
+        if (oc == HttpOutcome::Unauthorized) wipeCredential("This device was removed - pair it again", nowMs);
+        return;
+      }
+      WriteVerdict v = s->onWriteResponse(o.write, r, nowMs);
+      LifeResult lr;
+      bool dup = r.status == 200 && parseLifeResponse(r.body.data(), r.body.size(), lr, err) && lr.duplicate;
+      const char* vn = v == WriteVerdict::Applied         ? "applied"
+                       : v == WriteVerdict::AppliedNoGame ? "applied-no-game"
+                       : v == WriteVerdict::Retry         ? "retry"
+                       : v == WriteVerdict::Dropped       ? "dropped"
+                       : v == WriteVerdict::DroppedGame   ? "dropped-game"
+                                                          : "unauthorized";
+      log("WRITE game=" + std::to_string(o.gameId) + " player=" + std::to_string(o.write.playerId) +
+          " delta=" + std::to_string(o.write.delta) + " change_id=" + o.write.changeId +
+          " http=" + std::to_string(r.status) + " result=" + vn + (r.status == 200 ? (dup ? " duplicate=true" : " duplicate=false") : ""));
+      switch (v) {
+        case WriteVerdict::Applied:
+          netOk(Channel::Main);
+          adopted(*s, "write");
+          break;
+        case WriteVerdict::AppliedNoGame:
+        case WriteVerdict::Dropped:
+        case WriteVerdict::DroppedGame:
+          netOk(Channel::Main);
+          if (o.gameId == openGameId_) needRead_ = true;
+          break;
+        case WriteVerdict::Retry:
+          netFail(Channel::Main, "write", r, nowMs);
+          break;
+        case WriteVerdict::Unauthorized:
+          return wipeCredential("This device was removed - pair it again", nowMs);
+      }
+      drainNotices(*s, nowMs);
+      touch();
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+// ---- input ----------------------------------------------------------------------------
+
+void App::onKnob(int steps, uint64_t nowMs) {
+  if (steps == 0) return;
+  switch (screen()) {
+    case Screen::Picker: {
+      int n = (int)games_.size();
+      int f = std::max(0, std::min(n, pickerFocus_ + steps));
+      if (f != pickerFocus_) {
+        pickerFocus_ = f;
+        touch();
+      }
+      break;
+    }
+    case Screen::NewGame:
+      switch (form_.focus) {
+        case NewGameForm::Players: form_.players = std::max(1, std::min(kMaxSeats, form_.players + steps)); break;
+        case NewGameForm::Life: form_.life = stepLife(form_.life, steps); break;
+        case NewGameForm::Format:
+          form_.formatIndex = ((form_.formatIndex + steps) % kFormatCount + kFormatCount) % kFormatCount;
+          break;
+        default: break;
+      }
+      touch();
+      break;
+    case Screen::Game: {
+      GameSync* s = syncFor(openGameId_);
+      if (s && s->turn(selected_, steps, nowMs)) touch();
+      break;
+    }
+    case Screen::Finished:
+      finishedRematch_ = !finishedRematch_;
+      touch();
+      break;
+    case Screen::Settings: {
+      int f = std::max(0, std::min(kSettingsItems - 1, settingsFocus_ + steps));
+      if (f != settingsFocus_) {
+        settingsFocus_ = f;
+        touch();
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+void App::onGesture(const Gesture& g, uint64_t nowMs) {
+  if (g.type == GestureType::None) return;
+  switch (screen()) {
+    case Screen::Pairing:
+      if (g.type == GestureType::LongPress) {
+        settingsFocus_ = 0;
+        setScreen(Screen::Settings);
+      } else if (g.type == GestureType::Tap && pairing_.active && pairSecondsLeft(nowMs) == 0) {
+        // The user asks for a fresh code once ours has run out locally.
+        log("PAIR_ABANDONED");
+        pairing_ = Pairing();
+        touch();
+      }
+      break;
+    case Screen::Picker: onPickerGesture(g, nowMs); break;
+    case Screen::NewGame: onNewGameGesture(g, nowMs); break;
+    case Screen::Game: onGameGesture(g, nowMs); break;
+    case Screen::Finished: onFinishedGesture(g, nowMs); break;
+    case Screen::Settings: onSettingsGesture(g, nowMs); break;
+    default: break;
+  }
+}
+
+void App::onPickerGesture(const Gesture& g, uint64_t nowMs) {
+  if (g.type == GestureType::LongPress) {
+    settingsFocus_ = 0;
+    setScreen(Screen::Settings);
+    return;
+  }
+  if (g.type == GestureType::SwipeUp) return onKnob(1, nowMs);
+  if (g.type == GestureType::SwipeDown) return onKnob(-1, nowMs);
+  if (g.type != GestureType::Tap || starting()) return;
+  if (pickerFocus_ < (int)games_.size()) {
+    DeviceGame copy = games_[pickerFocus_];
+    openGame(copy.id, &copy, nowMs);
+  } else {
+    form_.focus = NewGameForm::Players;
+    setScreen(Screen::NewGame);
+  }
+}
+
+void App::onNewGameGesture(const Gesture& g, uint64_t nowMs) {
+  if (isBack(g)) return toPicker(nowMs);
+  if (g.type != GestureType::Tap || starting()) return;
+  int row = formRowAt(g.y);
+  if (row < 0) row = (form_.focus + 1) % 4;  // a tap elsewhere moves to the next field
+  if (row == NewGameForm::Start) {
+    form_.focus = NewGameForm::Start;
+    requestStart(startGameBody(form_.players, form_.life, kFormats[form_.formatIndex]), nowMs);
+  } else {
+    form_.focus = row;
+  }
+  touch();
+}
+
+void App::onGameGesture(const Gesture& g, uint64_t nowMs) {
+  if (isBack(g)) return leaveGame(nowMs);
+  if (g.type != GestureType::Tap) return;
+  const GameSync* s = openSync();
+  if (!s || !s->hasGame()) return;
+  int seat = hitTest(layout_, (float)g.x, (float)g.y);
+  if (seat >= 0 && seat < (int)s->game().players.size()) {
+    selected_ = s->game().players[seat].id;
+    touch();
+  }
+}
+
+void App::onFinishedGesture(const Gesture& g, uint64_t nowMs) {
+  if (isBack(g)) {
+    openGameId_ = 0;
+    return toPicker(nowMs);
+  }
+  if (g.type != GestureType::Tap || starting()) return;
+  if (finishedRematch_) {
+    requestStart(rematchBody(openGameId_), nowMs);
+  } else {
+    openGameId_ = 0;
+    toPicker(nowMs);
+  }
+}
+
+void App::onSettingsGesture(const Gesture& g, uint64_t nowMs) {
+  Screen back = paired() ? Screen::Picker : Screen::Pairing;
+  if (isBack(g)) return setScreen(back);
+  if (g.type != GestureType::Tap) return;
+  switch (settingsFocus_) {
+    case 0:
+      portalRequested_ = true;
+      log("PORTAL requested");
+      setScreen(back);
+      break;
+    case 1:
+      if (paired()) {
+        wipeCredential("Pairing forgotten - also remove the device in TCGLense", nowMs);
+      } else {
+        setScreen(back);
+      }
+      break;
+    default:
+      setScreen(back);
+      break;
+  }
+}
+
+}  // namespace tcgd

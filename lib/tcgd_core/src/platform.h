@@ -1,0 +1,61 @@
+// The small interfaces the pure core talks to the outside world through.
+// The device implements them over WiFiClientSecure / NVS / esp_random(); the
+// host simulator over POSIX sockets / a JSON file / std::random_device; the
+// unit tests with fakes. Time is never read here: every call takes `nowMs`
+// (a monotonic millisecond clock that does not wrap - 64-bit).
+#pragma once
+#include <stdint.h>
+
+#include <string>
+
+namespace tcgd {
+
+struct HttpRequest {
+  const char* method = "GET";  // "GET" or "POST"
+  std::string path;            // relative to {server}/api/life-devices/device
+  std::string body;            // JSON (POST only)
+  std::string bearer;          // "" = no Authorization header
+};
+
+struct HttpResponse {
+  int status = 0;             // HTTP status, or <= 0 for a transport error/timeout
+  std::string body;           // the response body (JSON; capped by the transport)
+  uint32_t retryAfterSec = 0; // Retry-After on a 429 (0 = absent)
+  std::string error;          // transport error text
+};
+
+// One kept-alive HTTP(S) connection. The firmware uses TWO instances - one for
+// the long poll, one for everything else - so a knob turn never waits behind
+// a 25 s poll.
+class Transport {
+ public:
+  virtual ~Transport() = default;
+  // Blocking; `timeoutMs` bounds the whole exchange.
+  virtual HttpResponse send(const HttpRequest& req, uint32_t timeoutMs) = 0;
+};
+
+// What lives in flash. Wi-Fi credentials are kept by the Wi-Fi stack itself.
+struct StoredSettings {
+  std::string server;       // normalised base URL
+  std::string token;        // tcgd_... (empty = unpaired)
+  std::string tokenServer;  // the server the token belongs to
+  long long deviceId = 0;
+  std::string deviceName;
+};
+
+class Storage {
+ public:
+  virtual ~Storage() = default;
+  // Must be durable when it returns: the token is shown exactly once.
+  virtual void saveCredential(const std::string& token, const std::string& server, long long deviceId,
+                              const std::string& name) = 0;
+  virtual void clearCredential() = 0;
+};
+
+class Rng {
+ public:
+  virtual ~Rng() = default;
+  virtual uint32_t next32() = 0;
+};
+
+}  // namespace tcgd

@@ -1,0 +1,249 @@
+// The life counter's whole behaviour as one pure state machine: pairing,
+// the game list, starting a game, the game screen (knob -> buffered deltas),
+// the long poll, and every error path of the device contract.
+//
+// It never does I/O itself. The platform layer (src/ on the device,
+// tools/sim/ on the host):
+//   * feeds it inputs: setWifi(), setServer(), onGesture(), onKnob(), tick();
+//   * runs two network workers, one per Channel, each in a loop:
+//       nextRequest(ch) -> Transport::send() -> onResponse();
+//     Main carries pairing, the game list, starts, reads and life writes;
+//     Poll carries only the 25 s long poll - a separate connection, so a
+//     knob turn never waits behind it;
+//   * renders it (screens.h) whenever revision() changes.
+// Calls must be serialised (one mutex); nothing here blocks.
+#pragma once
+#include <stdint.h>
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "backoff.h"
+#include "game_sync.h"
+#include "input.h"
+#include "layout.h"
+#include "platform.h"
+#include "protocol.h"
+
+namespace tcgd {
+
+enum class Channel { Main = 0, Poll = 1 };
+
+enum class WifiState { Connecting, Portal, Up };
+
+enum class Screen {
+  WifiSetup,       // the captive portal is open
+  WifiConnecting,  // connecting to the saved network (never been online yet)
+  Pairing,         // getting / showing a pairing code
+  Picker,          // the account's active games + "New game"
+  NewGame,         // players / starting life / format, then Start
+  Game,            // every seat's total; tap a seat, turn the knob
+  Finished,        // a finished game's results
+  Settings,        // Wi-Fi setup / forget pairing / back
+};
+const char* screenName(Screen s);
+
+struct AppConfig {
+  std::string model = "jc3636k718c";  // reported at /pair (<= 40 chars)
+  std::string firmware = "0.0.0";
+  int listLimit = 12;
+  uint32_t listRefreshMs = 15000;  // re-list while the picker is shown
+  uint32_t messageMs = 4000;       // how long a toast stays up
+  uint32_t minWriteSpacingMs = 250;  // <= ~4 writes a second in all
+  uint32_t mainTimeoutMs = 15000;
+  uint32_t pollTimeoutMs = 40000;  // > the 25 s wait
+};
+
+// The New-game form.
+struct NewGameForm {
+  enum Field { Players = 0, Life = 1, Format = 2, Start = 3 };
+  int players = 4;
+  int life = 40;
+  int formatIndex = 1;  // into kFormats
+  int focus = Players;
+};
+extern const char* const kFormats[];  // "" (none), "Commander", "Standard", "Brawl"
+constexpr int kFormatCount = 4;
+// Knob step for the starting life: 1 up to 10, then 5.
+int stepLife(int life, int steps);
+
+struct LogLine {
+  std::string text;
+};
+
+class App {
+ public:
+  using Logger = std::function<void(const std::string&)>;
+
+  App(const AppConfig& cfg, Storage& storage, Rng& rng, Logger log = nullptr);
+
+  // ---- inputs ---------------------------------------------------------------
+  // Stored settings at boot (server already normalised).
+  void begin(const StoredSettings& s, uint64_t nowMs);
+  // A new server URL (normalised) from the setup portal. A token belongs to
+  // the server it was issued by: another server means pairing again.
+  void setServer(const std::string& url, uint64_t nowMs);
+  void setWifi(WifiState st, uint64_t nowMs);
+  void setPortalInfo(const std::string& ssid, const std::string& password, const std::string& ip);
+  void onGesture(const Gesture& g, uint64_t nowMs);
+  void onKnob(int steps, uint64_t nowMs);
+  void tick(uint64_t nowMs);
+
+  // ---- network ----------------------------------------------------------------
+  // The next request for a channel, or false (nothing to do / gated / one
+  // already outstanding on that channel).
+  bool nextRequest(Channel ch, uint64_t nowMs, HttpRequest& out, uint32_t& timeoutMs);
+  // The answer to the outstanding request of `ch`.
+  void onResponse(Channel ch, const HttpResponse& resp, uint64_t nowMs);
+
+  // ---- platform hooks -----------------------------------------------------------
+  // The settings screen asked for the Wi-Fi/server portal.
+  bool takePortalRequest();
+
+  // ---- state for rendering / tests ---------------------------------------------
+  uint32_t revision() const { return revision_; }  // bumps on any visible change
+  Screen screen() const;
+  WifiState wifi() const { return wifi_; }
+  bool everOnline() const { return everOnline_; }
+  bool paired() const;
+  const std::string& server() const { return settings_.server; }
+  const std::string& deviceName() const { return settings_.deviceName; }
+  long long deviceId() const { return settings_.deviceId; }
+  const std::string& token() const { return settings_.token; }
+  const std::string& portalSsid() const { return portalSsid_; }
+  const std::string& portalPassword() const { return portalPassword_; }
+  const std::string& portalIp() const { return portalIp_; }
+  const AppConfig& config() const { return cfg_; }
+
+  // Pairing screen
+  bool havePairing() const { return pairing_.active; }
+  const PairInfo& pairInfo() const { return pairing_.info; }
+  // Seconds left on the code by the device's own count (0 = shown as expired;
+  // polling continues until the server's 401).
+  uint32_t pairSecondsLeft(uint64_t nowMs) const;
+
+  // Picker
+  const std::vector<DeviceGame>& games() const { return games_; }
+  bool gamesLoaded() const { return gamesLoaded_; }
+  int pickerFocus() const { return pickerFocus_; }  // == games().size() -> "New game"
+  bool starting() const { return start_.pending || start_.inFlight; }
+
+  // New game form
+  const NewGameForm& form() const { return form_; }
+
+  // Settings
+  int settingsFocus() const { return settingsFocus_; }
+  static constexpr int kSettingsItems = 3;  // Wi-Fi setup, Forget pairing, Back
+
+  // Game / Finished
+  const GameSync* openSync() const;
+  long long openGameId() const { return openGameId_; }
+  long long selectedPlayer() const { return selected_; }
+  int selectedSeatIndex() const;
+  const Layout& layout() const { return layout_; }
+  bool finishedFocusRematch() const { return finishedRematch_; }
+
+  // Status line
+  bool backingOff(uint64_t nowMs) const;  // the server is unreachable / erroring
+  size_t unsentChanges() const;           // frozen + accumulating, every game
+  const std::string& message(uint64_t nowMs) const;  // current toast ("" = none)
+
+ private:
+  enum class Op { None, Pair, Token, List, Start, Read, Write, Poll };
+  struct Outstanding {
+    Op op = Op::None;
+    uint32_t credGen = 0;
+    long long gameId = 0;
+    uint32_t epoch = 0;
+    WriteRequest write;
+  };
+  struct Pairing {
+    bool active = false;
+    PairInfo info;
+    uint64_t startedMs = 0;
+    uint64_t nextPollMs = 0;
+  };
+  struct StartRequest {
+    bool pending = false;   // queued, not sent yet
+    bool inFlight = false;  // sent, no answer yet
+    std::string body;
+    uint64_t notBeforeMs = 0;
+  };
+
+  void log(const std::string& s);
+  void touch() { revision_++; }
+  void toast(const std::string& m, uint64_t nowMs);
+  void setScreen(Screen s);
+  void wipeCredential(const std::string& why, uint64_t nowMs);
+  void netOk(Channel ch);
+  void netFail(Channel ch, const char* what, const HttpResponse& r, uint64_t nowMs);
+  GameSync* syncFor(long long gameId);
+  GameSync& ensureSync(long long gameId);
+  void openGame(long long gameId, const DeviceGame* known, uint64_t nowMs);
+  void leaveGame(uint64_t nowMs);
+  void toPicker(uint64_t nowMs);
+  void gameGone(long long gameId, uint64_t nowMs);
+  void adopted(GameSync& s, const char* src);
+  void drainNotices(GameSync& s, uint64_t nowMs);
+  void reapSyncs();
+  void requestStart(const std::string& body, uint64_t nowMs);
+  void handleMain(Outstanding& o, const HttpResponse& r, uint64_t nowMs);
+  void handlePoll(Outstanding& o, const HttpResponse& r, uint64_t nowMs);
+  void onGameGesture(const Gesture& g, uint64_t nowMs);
+  void onPickerGesture(const Gesture& g, uint64_t nowMs);
+  void onNewGameGesture(const Gesture& g, uint64_t nowMs);
+  void onFinishedGesture(const Gesture& g, uint64_t nowMs);
+  void onSettingsGesture(const Gesture& g, uint64_t nowMs);
+  bool pollWanted() const;
+
+  AppConfig cfg_;
+  Storage& storage_;
+  Rng& rng_;
+  Logger log_;
+  ChangeIdGen ids_;
+
+  StoredSettings settings_;
+  uint32_t credGen_ = 1;
+  WifiState wifi_ = WifiState::Connecting;
+  bool everOnline_ = false;
+  std::string portalSsid_, portalPassword_, portalIp_;
+  bool portalRequested_ = false;
+
+  Screen screen_ = Screen::Pairing;
+  uint32_t revision_ = 1;
+  std::string message_;
+  uint64_t messageUntil_ = 0;
+
+  Outstanding out_[2];
+  Backoff backoff_[2] = {Backoff(2000, 300000), Backoff(2000, 300000)};
+  uint64_t gate_[2] = {0, 0};  // no request on the channel before this
+  bool failing_[2] = {false, false};
+  uint64_t lastWriteMs_ = 0;
+  bool anyWrite_ = false;
+
+  Pairing pairing_;
+
+  std::vector<DeviceGame> games_;
+  bool gamesLoaded_ = false;
+  bool listStale_ = true;
+  uint64_t listAtMs_ = 0;
+  int pickerFocus_ = 0;
+
+  NewGameForm form_;
+  StartRequest start_;
+  int settingsFocus_ = 0;
+
+  std::vector<std::unique_ptr<GameSync>> syncs_;
+  long long openGameId_ = 0;
+  bool needRead_ = false;
+  long long selected_ = 0;
+  Layout layout_;
+  int layoutSeats_ = 0;
+  bool finishedRematch_ = false;
+  uint64_t lastSecond_ = 0;
+  std::string noMessage_;
+};
+
+}  // namespace tcgd

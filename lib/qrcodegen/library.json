@@ -1,0 +1,9 @@
+{
+  "name": "qrcodegen",
+  "version": "1.8.0",
+  "description": "Vendored, unmodified copy of Project Nayuki's QR Code generator (C), tag v1.8.0. MIT licence (header of each file).",
+  "homepage": "https://www.nayuki.io/page/qr-code-generator-library",
+  "license": "MIT",
+  "frameworks": "*",
+  "platforms": "*"
+}
