@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""End-to-end tests: the simulator (lib/tcgd_core on the host) against tools/mock_server.py.
+
+    python3 -m unittest tools/test_tools.py -v      (stdlib only; builds .pio/sim/lifesim)
+"""
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import mock_server  # noqa: E402
+import simdriver  # noqa: E402
+from simdriver import fields  # noqa: E402
+
+
+def setUpModule():
+    simdriver.build_sim()
+
+
+class Mock:
+    def __init__(self, *extra):
+        self.args = mock_server.parse_args(["--port", "0", "--quiet", "--interval", "1", *extra])
+        self.srv = mock_server.make_server(self.args)
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def post(self, path, body=None):
+        req = urllib.request.Request(self.url + path, data=json.dumps(body or {}).encode(), method="POST",
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req) as r:
+            return json.loads(r.read() or b"null")
+
+    def state(self):
+        with urllib.request.urlopen(self.url + "/mock/state") as r:
+            return json.loads(r.read())
+
+    def game(self, gid):
+        return next(g for g in self.state()["games"] if g["id"] == gid)
+
+    def stop(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+class EndToEnd(unittest.TestCase):
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory(prefix="lifesim-")
+        self.addCleanup(self._td.cleanup)
+        self.state_file = os.path.join(self._td.name, "state.json")
+
+    def start(self, *mock_args):
+        self.mock = Mock(*mock_args)
+        self.addCleanup(self.mock.stop)
+        self.sim = simdriver.Sim(self.mock.url, self.state_file, echo=bool(os.environ.get("SIM_ECHO")))
+        self.addCleanup(self.sim.close)
+        return self.mock, self.sim
+
+    def paired_in_game(self, players=4, life=40):
+        m, s = self.start("--auto-approve", "0.3")
+        s.cmd("wait APPROVED 20")
+        s.cmd("wait GAMES 10")
+        s.cmd(f"new-game {players} {life} Commander")
+        started = fields(s.next_line("STARTED", 10))
+        return m, s, int(started["game"])
+
+    def test_pair_start_turn_and_write(self):
+        m, s, gid = self.paired_in_game()
+        pair = fields(s.has("PAIR ")[0])
+        self.assertRegex(pair["code"], r"^[A-Z2-9]{4}-[A-Z2-9]{4}$")
+        self.assertTrue(pair["url"].endswith("/life-devices/pair?code=" + pair["code"]))
+        self.assertEqual(os.stat(self.state_file).st_mode & 0o777, 0o600)
+        s.cmd("expect-screen game")
+        s.cmd("turn 2 -3")
+        s.cmd("expect-life 2 37")  # optimistic, before anything is sent
+        w = fields(s.next_line("WRITE", 10))
+        self.assertEqual((w["delta"], w["http"], w["result"], w["duplicate"]), ("-3", "200", "applied", "false"))
+        g = m.game(gid)
+        self.assertEqual([p["life"] for p in g["players"]], [40, 40, 37, 40])
+        self.assertEqual(len([e for e in m.state()["events"] if e["game_id"] == gid]), 1)  # one coalesced run
+        self.assertEqual(g["format"], "Commander")
+        s.cmd("expect-unsent 0")
+
+    def test_long_poll_sees_app_change_and_writes_compose(self):
+        m, s, gid = self.paired_in_game()
+        pid = m.game(gid)["players"][0]["id"]
+        time.sleep(0.5)  # the poll is parked on the current version
+        m.post(f"/mock/games/{gid}/life", {"player_id": pid, "delta": -10})
+        line = s.next_line("GAME ", 10)
+        while "src=poll" not in line:
+            line = s.next_line("GAME ", 10)
+        self.assertIn("lives=30,40,40,40", line)
+        s.cmd("turn 0 -2")
+        s.next_line("WRITE", 10)
+        self.assertEqual(m.game(gid)["players"][0]["life"], 28)
+
+    def test_lost_response_is_retried_identically_and_deduplicated(self):
+        m, s, gid = self.paired_in_game()
+        m.post("/mock/lose-response", {"count": 1})
+        s.cmd("turn 1 5")
+        first = fields(s.next_line("WRITE", 10))
+        self.assertEqual(first["result"], "retry")  # transport error: kept
+        second = fields(s.next_line("WRITE", 15))  # resent after the backoff
+        self.assertEqual(second["change_id"], first["change_id"])
+        self.assertEqual((second["result"], second["duplicate"]), ("applied", "true"))
+        evs = [e for e in m.state()["events"] if e["game_id"] == gid]
+        self.assertEqual(len(evs), 1)  # applied exactly once
+        self.assertEqual(m.game(gid)["players"][1]["life"], 45)
+        s.cmd("expect-life 1 45")
+
+    def test_server_errors_back_off_then_apply(self):
+        m, s, gid = self.paired_in_game()
+        m.post("/mock/fail", {"route": "life", "status": 503, "count": 2})
+        s.cmd("turn 0 1")
+        self.assertIn("http=503", s.next_line("WRITE", 10))
+        s.next_line("RETRY op=write http=503", 5)
+        self.assertIn("http=503", s.next_line("WRITE", 15))
+        self.assertIn("result=applied", s.next_line("WRITE", 20))
+        self.assertEqual(m.game(gid)["players"][0]["life"], 41)
+
+    def test_finish_in_app_drops_buffered_and_shows_result(self):
+        m, s, gid = self.paired_in_game(players=2, life=20)
+        players = [p["id"] for p in m.game(gid)["players"]]
+        s.cmd("seat 1")
+        m.post(f"/mock/games/{gid}/finish", {"winner_player_id": players[1]})
+        s.cmd("knob -4")  # races the finish: either refused locally or 409 on send
+        s.next_line("FINISHED", 15)
+        s.cmd("expect-screen finished")
+        self.assertEqual([p["life"] for p in m.game(gid)["players"]], [20, 20])
+        s.cmd("rematch")
+        rem = fields(s.next_line("STARTED", 10))
+        self.assertNotEqual(int(rem["game"]), gid)
+        s.cmd("expect-screen game")
+
+    def test_409_on_a_buffered_change(self):
+        m, s, gid = self.paired_in_game(players=3)
+        players = [p["id"] for p in m.game(gid)["players"]]
+        m.post("/mock/fail", {"route": "life", "status": 503, "count": 1})
+        s.cmd("turn 0 -1")
+        s.next_line("RETRY op=write", 10)
+        m.post(f"/mock/games/{gid}/finish", {"winner_player_id": None, "hide_from_poll": 8})
+        self.assertIn("http=409", s.next_line("WRITE", 15))
+        self.assertIn("code=game_finished", s.next_line("DROPPED", 5))
+        s.next_line("FINISHED", 10)
+        self.assertEqual([p["life"] for p in m.game(gid)["players"]], [40, 40, 40])
+        self.assertEqual(len(players), 3)
+
+    def test_deleted_game_returns_to_list(self):
+        m, s, gid = self.paired_in_game()
+        m.post(f"/mock/games/{gid}/delete")
+        s.next_line(f"GAME_GONE game={gid}", 10)
+        s.cmd("expect-screen picker")
+
+    def test_revoked_device_wipes_and_repairs(self):
+        m, s, gid = self.paired_in_game()
+        m.post("/mock/revoke")
+        s.next_line("UNAUTHORIZED", 30)
+        self.assertFalse(os.path.exists(self.state_file))
+        s.next_line("PAIR ", 10)
+        s.next_line("APPROVED", 20)  # auto-approved again
+        self.assertTrue(os.path.exists(self.state_file))
+
+    def test_token_is_reused_and_games_listed(self):
+        m, s, gid = self.paired_in_game()
+        s.close()
+        m.post("/mock/games", {"player_count": 6, "starting_life": 20, "name": "Friday pod"})
+        s2 = simdriver.Sim(m.url, self.state_file)
+        self.addCleanup(s2.close)
+        games = fields(s2.next_line("GAMES", 15))
+        self.assertEqual(len(games["ids"].split(",")), 2)
+        self.assertEqual(s2.has("PAIR "), [])  # no new pairing
+        s2.cmd(f"select {gid}")
+        s2.cmd("expect-screen game")
+        s2.cmd("back")
+        s2.cmd("expect-screen picker")
+
+    def test_offline_turns_replay_as_deltas(self):
+        m, s, gid = self.paired_in_game()
+        pid = m.game(gid)["players"][0]["id"]
+        s.cmd("wifi down")
+        s.cmd("turn 0 -4")
+        s.cmd("sleep 1000")
+        s.cmd("expect-unsent 1")
+        m.post(f"/mock/games/{gid}/life", {"player_id": pid, "delta": -10})  # someone else, meanwhile
+        s.cmd("wifi up")
+        s.next_line("WRITE", 10)
+        self.assertEqual(m.game(gid)["players"][0]["life"], 26)  # 40 - 10 - 4: composed, not overwritten
+
+    def test_pairing_rate_limited_and_restarted(self):
+        m, s = self.start("--auto-approve", "2.5", "--rate-limit-every", "2")
+        s.next_line("RATE_LIMITED op=token retry_after=1", 15)
+        s.next_line("APPROVED", 20)
+
+    def test_expired_pairing_restarts(self):
+        m, s = self.start("--pair-ttl", "1.5")
+        s.next_line("PAIR ", 10)
+        s.next_line("PAIR_EXPIRED", 10)
+        s.next_line("PAIR ", 10)
+
+    def test_render_and_layouts(self):
+        m, s, gid = self.paired_in_game(players=12)
+        out = os.path.join(self._td.name, "game.png")
+        s.cmd(f"render {out}")
+        with open(out, "rb") as f:
+            self.assertEqual(f.read(8), b"\x89PNG\r\n\x1a\n")
+        lines = s.cmd("ascii")
+        self.assertGreater(len([l for l in lines if "@" in l]), 5)
+        d = os.path.join(self._td.name, "layouts")
+        os.mkdir(d)
+        import subprocess
+        p = subprocess.run([simdriver.SIM, "--layouts", d], capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(len([f for f in os.listdir(d) if f.endswith(".png")]), 12)
+
+
+if __name__ == "__main__":
+    unittest.main()

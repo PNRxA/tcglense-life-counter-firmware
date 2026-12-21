@@ -34,8 +34,11 @@ def _merge(target, source, env):
     images = _images(env)
     build_dir = env.subst("$BUILD_DIR")
     out = os.path.join(build_dir, "firmware-merged.bin")
-    cmd = [
-        env.subst("$PYTHONEXE"), env.subst("$UPLOADER"), "--chip", settings["chip"], "merge_bin",
+    uploader = env.subst("$UPLOADER")
+    # Platform 8.x ships esptool as a native binary; older ones as esptool.py.
+    runner = [env.subst("$PYTHONEXE"), uploader] if uploader.endswith(".py") else [uploader]
+    cmd = runner + [
+        "--chip", settings["chip"], "merge_bin",
         "-o", out,
         "--flash_mode", settings["flash_mode"],
         "--flash_freq", settings["flash_freq"],
