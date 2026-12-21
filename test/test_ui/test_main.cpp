@@ -226,6 +226,22 @@ void test_canvas_basics() {
   TEST_ASSERT_EQUAL_HEX16(0x001F, rgb565(0, 0, 255));
 }
 
+void test_region_map_matches_regions() {
+  for (int n = 1; n <= 12; n++) {
+    Layout l = layoutFor(n);
+    RegionMap m;
+    m.build(l, 360, 360, kRegionGap);
+    TEST_ASSERT_TRUE(m.builtFor(n));
+    for (int y = 0; y < 360; y += 3)
+      for (int x = 0; x < 360; x += 3) {
+        int want = -1;
+        for (int i = 0; i < n; i++)
+          if (insideRegion(l, l.regions[i], x + 0.5f, y + 0.5f, kRegionGap)) want = i;
+        TEST_ASSERT_EQUAL(want, m.at(x, y));
+      }
+  }
+}
+
 void test_render_game_highlights_selected() {
   Canvas c(360, 360, g_buf.data());
   for (int n = 1; n <= 12; n++) {
@@ -324,6 +340,7 @@ int main(int, char**) {
   RUN_TEST(test_gestures);
   RUN_TEST(test_touch_transform);
   RUN_TEST(test_canvas_basics);
+  RUN_TEST(test_region_map_matches_regions);
   RUN_TEST(test_render_game_highlights_selected);
   RUN_TEST(test_render_every_screen);
   return UNITY_END();

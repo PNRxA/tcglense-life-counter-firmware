@@ -229,8 +229,9 @@ void setup() {
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
   esp_task_wdt_config_t wdt = {};
   wdt.timeout_ms = WATCHDOG_TIMEOUT_S * 1000;
+  wdt.idle_core_mask = 0;  // only the tasks that add themselves (the network tasks)
   wdt.trigger_panic = true;
-  esp_task_wdt_reconfigure(&wdt);
+  if (esp_task_wdt_reconfigure(&wdt) != ESP_OK) esp_task_wdt_init(&wdt);  // not initialised by the core
 #else
   esp_task_wdt_init(WATCHDOG_TIMEOUT_S, true);
 #endif
