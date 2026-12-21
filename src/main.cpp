@@ -1,0 +1,294 @@
+// TCGLense life counter firmware - the Arduino glue.
+//
+// Everything that decides anything (pairing, the game list, buffering and
+// sending life changes, the long poll, the screens, the seat layout, knob and
+// touch decoding) lives in lib/tcgd_core as pure, host-tested C++. This file
+// wires it to Wi-Fi, two HTTPS connections, NVS, the panel, the touch
+// controller and the knob.
+//
+// Tasks:
+//   loop()     (core 1)  Wi-Fi portal, touch + knob -> App, App::tick, render + push
+//   net-main   (core 0)  App's Main channel: pairing, list, start, reads, life writes
+//   net-poll   (core 0)  App's Poll channel: the 25 s long poll, its own connection
+// Every App call happens under g_mu.
+#include <Arduino.h>
+#include <WiFi.h>
+#include <esp_random.h>
+#include <esp_system.h>
+#include <esp_task_wdt.h>
+#include <esp_timer.h>
+
+#include <atomic>
+#include <mutex>
+
+#include "app.h"
+#include "board_pins.h"
+#include "canvas.h"
+#include "config.h"
+#include "display.h"
+#include "https_transport.h"
+#include "input.h"
+#include "knob.h"
+#include "screens.h"
+#include "storage.h"
+#include "touch.h"
+#include "url.h"
+#include "wifi_setup.h"
+
+using namespace tcgd;
+
+namespace {
+
+struct EspRng : Rng {
+  uint32_t next32() override { return esp_random(); }
+};
+
+uint64_t nowMs() { return (uint64_t)(esp_timer_get_time() / 1000); }
+
+NvsStorage g_storage;
+EspRng g_rng;
+App* g_app = nullptr;
+std::mutex g_mu;
+
+WifiSetup g_wifi;
+Display g_display;
+Touch g_touch;
+Knob g_knob;
+GestureClassifier g_gestures;
+TouchTransform g_touchMap;
+
+uint16_t* g_frame = nullptr;
+Canvas* g_canvas = nullptr;
+
+// Server URL shared with the network tasks; each re-configures its own
+// connection when the generation moves (never touching the other's).
+std::mutex g_serverMu;
+std::string g_server;
+std::atomic<uint32_t> g_serverGen{1};
+
+std::string g_apSsid, g_apPassword;
+
+void appLog(const std::string& s) { log_i("%s", s.c_str()); }
+
+std::string randomPassword() {
+  const char* alphabet = "abcdefghjkmnpqrstuvwxyz23456789";  // no l/1/o/0/i
+  std::string pw;
+  for (int i = 0; i < 10; i++) pw.push_back(alphabet[esp_random() % 31]);
+  return pw;
+}
+
+std::string deviceSuffix() {
+  uint8_t mac[6];
+  WiFi.macAddress(mac);
+  char buf[5];
+  snprintf(buf, sizeof(buf), "%02X%02X", mac[4], mac[5]);
+  return buf;
+}
+
+void setServer(const std::string& url) {
+  std::lock_guard<std::mutex> l(g_serverMu);
+  g_server = url;
+  g_serverGen++;
+}
+
+// ---- network tasks ---------------------------------------------------------------
+
+struct NetTaskArgs {
+  Channel channel;
+  const char* name;
+};
+
+void netTask(void* p) {
+  NetTaskArgs* a = (NetTaskArgs*)p;
+  HttpsTransport transport(a->name);
+  uint32_t gen = 0;
+  esp_task_wdt_add(nullptr);
+  for (;;) {
+    esp_task_wdt_reset();
+    if (gen != g_serverGen.load()) {
+      std::string server;
+      {
+        std::lock_guard<std::mutex> l(g_serverMu);
+        server = g_server;
+        gen = g_serverGen.load();
+      }
+      BaseUrl b = normalizeBaseUrl(server);
+      transport.configure(b.ok ? b.url : std::string(), b.https);
+    }
+    HttpRequest req;
+    uint32_t timeoutMs = 0;
+    bool have;
+    {
+      std::lock_guard<std::mutex> l(g_mu);
+      have = g_app->nextRequest(a->channel, nowMs(), req, timeoutMs);
+    }
+    if (!have) {
+      delay(20);
+      continue;
+    }
+    HttpResponse resp = transport.send(req, timeoutMs);  // blocks; up to ~25 s for the poll
+    {
+      std::lock_guard<std::mutex> l(g_mu);
+      g_app->onResponse(a->channel, resp, nowMs());
+    }
+  }
+}
+
+// ---- UI loop helpers --------------------------------------------------------------------
+
+uint64_t g_lastInputMs = 0;
+uint32_t g_renderedRev = 0;
+uint64_t g_lastRenderMs = 0;
+int g_backlight = -1;
+bool g_touchDown = false;
+
+void setBacklight(int level) {
+  if (level != g_backlight) {
+    g_backlight = level;
+    g_display.backlight((uint16_t)level);
+  }
+}
+
+void pollInputs(uint64_t now) {
+  int rx = 0, ry = 0, x = 0, y = 0;
+  bool down = g_touch.read(rx, ry);
+  if (down) mapTouch(g_touchMap, rx, ry, x, y);
+  Gesture g = g_gestures.update(down, x, y, now);
+  int steps = g_knob.take();
+  bool asleep = g_backlight >= 0 && g_backlight < BACKLIGHT_ON;
+  if (down || steps != 0) {
+    // The first touch or detent after dimming only wakes the screen.
+    bool wasAsleep = asleep && now - g_lastInputMs > DIM_AFTER_MS;
+    g_lastInputMs = now;
+    if (wasAsleep) {
+      setBacklight(BACKLIGHT_ON);
+      g_touchDown = down;
+      return;
+    }
+  }
+  bool swallow = g_touchDown;  // the touch that woke the screen does nothing else
+  if (g_touchDown && !g_gestures.down()) g_touchDown = false;
+  std::lock_guard<std::mutex> l(g_mu);
+  if (g.type != GestureType::None && !swallow) {
+    log_i("gesture %s at %d,%d", gestureName(g.type), g.x, g.y);
+    g_app->onGesture(g, now);
+  }
+  if (steps != 0) g_app->onKnob(steps, now);
+}
+
+}  // namespace
+
+void setup() {
+  Serial.begin(115200);
+  log_i("TCGLense life counter %s on %s", TCGD_FIRMWARE_VERSION, BOARD_NAME);
+  if (PIN_AMP_ENABLE >= 0) {
+    pinMode(PIN_AMP_ENABLE, OUTPUT);  // no audio: keep the speaker amplifier off
+    digitalWrite(PIN_AMP_ENABLE, LOW);
+  }
+
+  // The frame buffer goes to PSRAM (8 MB octal on the Guition board).
+  g_frame = (uint16_t*)heap_caps_malloc(LCD_WIDTH * LCD_HEIGHT * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (g_frame == nullptr) g_frame = (uint16_t*)malloc(LCD_WIDTH * LCD_HEIGHT * 2);
+  log_i("frame buffer %s; PSRAM %u free; heap %u free", g_frame ? "ok" : "FAILED", (unsigned)ESP.getFreePsram(),
+        (unsigned)ESP.getFreeHeap());
+  g_canvas = new Canvas(LCD_WIDTH, LCD_HEIGHT, g_frame);
+
+  if (!g_display.begin()) log_e("display init failed");
+  if (!g_touch.begin()) log_e("touch I2C init failed");
+  if (!g_knob.begin()) log_e("knob timer failed");
+  g_touchMap.swapXY = TP_SWAP_XY;
+  g_touchMap.invertX = TP_INVERT_X;
+  g_touchMap.invertY = TP_INVERT_Y;
+  g_touchMap.width = LCD_WIDTH;
+  g_touchMap.height = LCD_HEIGHT;
+
+  StoredSettings s;
+  g_storage.load(s, g_apPassword);
+  BaseUrl b = normalizeBaseUrl(s.server);
+  if (!b.ok) b = normalizeBaseUrl(TCGD_DEFAULT_SERVER);
+  s.server = b.url;
+  if (!b.https) log_w("server %s is plain http:// - only for a trusted LAN / development", b.url.c_str());
+  setServer(s.server);
+  if (g_apPassword.size() < 8) {
+    g_apPassword = randomPassword();
+    g_storage.saveApPassword(g_apPassword);
+  }
+  g_apSsid = "TCGLense-Life-" + deviceSuffix();
+
+  AppConfig cfg;
+  cfg.model = BOARD_MODEL;
+  cfg.firmware = TCGD_FIRMWARE_VERSION;
+  g_app = new App(cfg, g_storage, g_rng, appLog);
+  g_app->begin(s, nowMs());
+  g_app->setPortalInfo(g_apSsid, g_apPassword, "192.168.4.1");
+  log_i("setup hotspot %s / %s; server %s; %s", g_apSsid.c_str(), g_apPassword.c_str(), s.server.c_str(),
+        g_app->paired() ? "paired" : "unpaired");
+
+  g_wifi.begin(g_apSsid, g_apPassword, s.server);
+
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  esp_task_wdt_config_t wdt = {};
+  wdt.timeout_ms = WATCHDOG_TIMEOUT_S * 1000;
+  wdt.trigger_panic = true;
+  esp_task_wdt_reconfigure(&wdt);
+#else
+  esp_task_wdt_init(WATCHDOG_TIMEOUT_S, true);
+#endif
+  static NetTaskArgs mainArgs{Channel::Main, "main"};
+  static NetTaskArgs pollArgs{Channel::Poll, "poll"};
+  // TLS handshakes need a deep stack.
+  xTaskCreatePinnedToCore(netTask, "net-main", 12288, &mainArgs, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(netTask, "net-poll", 12288, &pollArgs, 1, nullptr, 0);
+  g_lastInputMs = nowMs();
+  setBacklight(BACKLIGHT_ON);
+}
+
+void loop() {
+  uint64_t now = nowMs();
+
+  // Wi-Fi + the setup portal.
+  bool up = g_wifi.process();
+  std::string submitted;
+  bool gotServer = g_wifi.takeSubmittedServer(submitted);
+  g_wifi.takePortalOpened();
+  {
+    std::lock_guard<std::mutex> l(g_mu);
+    g_app->setWifi(g_wifi.portalActive() ? WifiState::Portal : (up ? WifiState::Up : WifiState::Connecting), now);
+    if (gotServer) {
+      BaseUrl b = normalizeBaseUrl(submitted);
+      if (b.ok) {
+        g_storage.saveServer(b.url);
+        g_app->setServer(b.url, now);
+        log_i("server set to %s", b.url.c_str());
+      } else {
+        log_w("server URL rejected: %s", b.error.c_str());
+      }
+    }
+    if (g_app->takePortalRequest()) g_wifi.openPortal();
+  }
+  if (gotServer) {
+    BaseUrl b = normalizeBaseUrl(submitted);
+    if (b.ok) setServer(b.url);
+  }
+
+  pollInputs(now);
+
+  // Render when anything visible changed (and at least once a second).
+  bool render;
+  {
+    std::lock_guard<std::mutex> l(g_mu);
+    g_app->tick(now);
+    render = g_app->revision() != g_renderedRev || now - g_lastRenderMs >= 1000;
+    if (render) {
+      renderApp(*g_app, now, *g_canvas);
+      g_renderedRev = g_app->revision();
+      g_lastRenderMs = now;
+    }
+  }
+  if (render) g_display.push(g_frame);
+
+  // Dim, then switch the backlight off, after a while without input.
+  uint64_t idle = now - g_lastInputMs;
+  setBacklight(idle >= SLEEP_AFTER_MS ? 0 : idle >= DIM_AFTER_MS ? BACKLIGHT_DIM : BACKLIGHT_ON);
+  delay(10);
+}
