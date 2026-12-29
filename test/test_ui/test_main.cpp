@@ -643,6 +643,50 @@ void test_battery_look() {
       TEST_ASSERT_TRUE(contrast(c, ground) >= 3.9);
 }
 
+// The indicator centred on row `cy`: its label pixel for pixel, how far it is
+// filled (px; -1 = the USB bolt), and nothing but `ground` for 2 px around it.
+static void checkBatteryDrawn(App& app, uint64_t now, int cy, uint16_t ground, const BatteryStatus& b,
+                              const std::string& label, uint16_t col, int fill) {
+  app.setBattery(b);
+  std::vector<uint16_t> buf = rendered(app, now), ref(360 * 360, ground);
+  int w = 26 + textWidth(label.size(), 1), x0 = 180 - w / 2;  // body 20, nub 2, gap 4
+  Canvas(360, 360, ref.data()).drawText(x0 + 26, cy, label, 1, col, Align::Left);
+  std::string what = label + " at y=" + std::to_string(cy);
+  int filled = 0, bolt = 0;
+  for (int y = cy - 7; y < cy + 7; y++)
+    for (int x = x0 - 2; x < x0 + w + 2; x++) {
+      uint16_t p = buf[y * 360 + x];
+      bool outside = y < cy - 5 || y >= cy + 5 || x < x0 || x >= x0 + 22;  // of the battery itself
+      if (outside) TEST_ASSERT_EQUAL_HEX16_MESSAGE(ref[y * 360 + x], p, what.c_str());
+      if (x <= x0 || x >= x0 + 19 || y <= cy - 5 || y >= cy + 4) continue;  // inside its outline:
+      if (y == cy && p != ground) filled++;
+      if (p == ground) bolt++;
+    }
+  if (fill >= 0) TEST_ASSERT_EQUAL_MESSAGE(fill, filled, what.c_str());
+  else TEST_ASSERT_TRUE_MESSAGE(bolt >= 12 && bolt <= 40, what.c_str());  // dark on a solid body
+}
+
+void test_battery_label_fill_and_ground() {
+  auto look = [](App& app, uint64_t now, int cy, uint16_t ground) {
+    checkBatteryDrawn(app, now, cy, ground, onBattery(0), "0%", color::kBad, 0);
+    checkBatteryDrawn(app, now, cy, ground, onBattery(50), "50%", color::kSeatName, 8);
+    checkBatteryDrawn(app, now, cy, ground, onBattery(75), "75%", color::kSeatName, 12);
+    checkBatteryDrawn(app, now, cy, ground, onBattery(100), "100%", color::kSeatName, 16);
+    checkBatteryDrawn(app, now, cy, ground, onUsb(), "USB", color::kAccent, -1);
+  };
+  UiRig other;
+  look(other.app, other.now, 343, color::kBg);
+  const int kGameY[3] = {290, 180, 131};  // 1 and 2 seats: a pill of its own; 3: the centre disc
+  for (int n = 1; n <= 3; n++) {
+    UiRig r;
+    r.pair();
+    r.answer("{\"games\":[" + gameJson(42, "v", std::vector<int>(n, 40)) + "]}");
+    r.gesture(GestureType::Tap);
+    TEST_ASSERT_TRUE(r.app.screen() == Screen::Game);
+    look(r.app, r.now, kGameY[n - 1], color::kCenter);
+  }
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_layout_regions_inside_circle);
@@ -663,5 +707,6 @@ int main(int, char**) {
   RUN_TEST(test_battery_clear_on_every_screen);
   RUN_TEST(test_battery_clear_in_every_game);
   RUN_TEST(test_battery_look);
+  RUN_TEST(test_battery_label_fill_and_ground);
   return UNITY_END();
 }

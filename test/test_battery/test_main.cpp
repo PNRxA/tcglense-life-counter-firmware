@@ -107,6 +107,8 @@ void test_external_power_does_not_flicker() {
     r.read(i % 3 ? 4100 : 4440);  // never three in a row
     EXPECT_SOURCE(External, r.m);
   }
+  r.readFor(4260, 60000);  // held between the two thresholds: it stays
+  EXPECT_SOURCE(External, r.m);
   r.readFor(4240, 15000);
   EXPECT_SOURCE(Battery, r.m);
   for (int i = 0; i < 100; i++) {
