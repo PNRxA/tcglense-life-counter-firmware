@@ -43,7 +43,7 @@ void statusRing(const App& app, uint64_t nowMs, Canvas& c) {
   std::string word;
   if (app.wifi() != WifiState::Up) {
     col = color::kBad;
-    word = "OFFLINE";
+    word = "NO WI-FI";
   } else if (app.backingOff(nowMs)) {
     col = color::kWarn;
     word = "RETRYING";
@@ -52,8 +52,11 @@ void statusRing(const App& app, uint64_t nowMs, Canvas& c) {
   }
   c.fillRing(kCx, kCy, 175, 179, col);
   if (!word.empty()) {
-    c.fillPill(kCx, 24, 96, 18, col);
-    c.drawText(kCx, 24, word, 1, color::kBg);
+    // Over a game: where the local game's label goes, clear of the seats' totals.
+    bool game = app.screen() == Screen::Game;
+    int y = game ? kOfflineLabelY : 24;
+    c.fillPill(kCx, y, game ? kOfflineLabelW : 96, game ? kOfflineLabelH : 18, col);
+    c.drawText(kCx, y, word, 1, color::kBg);
   }
 }
 
@@ -68,7 +71,7 @@ void toast(const App& app, uint64_t nowMs, Canvas& c, int y = 318) {
 
 void offlineButton(Canvas& c) {
   c.fillPill(kCx, kOfflineButtonY, kOfflineButtonW, kOfflineButtonH, color::kSeatSelected);
-  c.drawText(kCx, kOfflineButtonY, "Offline game", 2, color::kText);
+  c.drawText(kCx, kOfflineButtonY, "Local game", 2, color::kText);
 }
 
 void wifiSetup(const App& app, Canvas& c) {
@@ -148,7 +151,7 @@ void picker(const App& app, Canvas& c) {
   const auto& games = app.games();
   int n = (int)games.size();
   int f = app.pickerFocus();
-  auto title = [&](int i) { return i < n ? gameTitle(games[i]) : std::string(i == n ? "+ New game" : "Offline game"); };
+  auto title = [&](int i) { return i < n ? gameTitle(games[i]) : std::string(i == n ? "+ New game" : "Local game"); };
   // The focused item in the middle, its neighbours dimmed above and below.
   c.fillPill(kCx, 180, 300, 76, color::kSeatSelected);
   text(c, f < n ? 168 : 180, title(f), 2, color::kText);
@@ -196,21 +199,28 @@ void settings(const App& app, Canvas& c) {
   }
 }
 
+// `row` is where the touch handling takes it (layout.h).
+void choiceRow(Canvas& c, const TapRow& row, const char* label, bool focus, uint16_t focusColor, int labelDy = 0) {
+  if (focus) c.fillPill(kCx, row.y, row.w, row.h, focusColor);
+  text(c, row.y + labelDy, label, 2, focus ? color::kText : color::kDim);
+}
+
+void choiceHint(Canvas& c) { text(c, 296, "Turn: choose  Tap: confirm", 1, color::kDim); }
+
 void offlineMenu(const App& app, Canvas& c) {
-  text(c, 66, "Offline game", 2, color::kAccent);
+  text(c, 66, "Local game", 2, color::kAccent);
   int f = app.offlineMenuFocus();
-  if (f == 0) c.fillPill(kCx, 142, 300, 60, color::kSeatSelected);
-  text(c, 130, "Resume", 2, f == 0 ? color::kText : color::kDim);
-  c.drawText(kCx, 156, fitText(gameSummary(app.offlineGame().game()), 270, 1), 1, f == 0 ? color::kText : color::kDim);
-  if (f == 1) c.fillPill(kCx, 208, 260, 40, color::kSeatSelected);
-  text(c, 208, "New game", 2, f == 1 ? color::kText : color::kDim);
-  if (f == 2) c.fillPill(kCx, 260, 260, 40, color::kSeatSelected);
-  text(c, 260, "Back", 2, f == 2 ? color::kText : color::kDim);
+  const TapRow* rows = kOfflineMenuRows;
+  choiceRow(c, rows[0], "Resume", f == 0, color::kSeatSelected, -12);
+  c.drawText(kCx, rows[0].y + 14, fitText(gameSummary(app.offlineGame().game()), 270, 1), 1, f == 0 ? color::kText : color::kDim);
+  choiceRow(c, rows[1], "New game", f == 1, color::kSeatSelected);
+  choiceRow(c, rows[2], "Back", f == 2, color::kSeatSelected);
+  choiceHint(c);
 }
 
 void offlineNew(const App& app, Canvas& c) {
   const OfflineForm& f = app.offlineForm();
-  text(c, 66, "New offline game", 2, color::kAccent);
+  text(c, 66, "New local game", 2, color::kAccent);
   text(c, 90, "Kept on this counter only", 1, color::kDim);
   formRow(c, kOfflineFormRowY[0], "Players", std::to_string(f.players), f.focus == OfflineForm::Players);
   formRow(c, kOfflineFormRowY[1], "Life", std::to_string(f.life), f.focus == OfflineForm::Life);
@@ -221,15 +231,13 @@ void offlineNew(const App& app, Canvas& c) {
 
 void offlineReplace(const App& app, Canvas& c) {
   text(c, 66, "Replace game?", 2, color::kWarn);
-  text(c, 98, "Only one offline game is kept.", 1, color::kText);
+  text(c, 98, "Only one local game is kept.", 1, color::kText);
   text(c, 114, "Starting a new one deletes this one:", 1, color::kText);
   text(c, 142, gameSummary(app.offlineGame().game()), 1, color::kWarn);
   bool rep = app.offlineReplaceFocused();
-  if (!rep) c.fillPill(kCx, 192, 260, 44, color::kSeatSelected);
-  text(c, 192, "Keep saved game", 2, rep ? color::kDim : color::kText);
-  if (rep) c.fillPill(kCx, 246, 260, 44, color::kBad);
-  text(c, 246, "Delete, start new", 2, rep ? color::kText : color::kDim);
-  text(c, 296, "Turn: choose  Tap: confirm", 1, color::kDim);
+  choiceRow(c, kOfflineReplaceRows[0], "Keep saved game", !rep, color::kSeatSelected);
+  choiceRow(c, kOfflineReplaceRows[1], "Delete, start new", rep, color::kBad);
+  choiceHint(c);
 }
 
 void offlineGame(const OfflineGame& o, Canvas& c) {
@@ -241,7 +249,7 @@ void offlineGame(const OfflineGame& o, Canvas& c) {
   renderGame(o.game(), lives, delta, o.selected(), c);
   // At the rim, clear of every seat's total and name (tested in test_ui).
   c.fillPill(kCx, kOfflineLabelY, kOfflineLabelW, kOfflineLabelH, color::kDim);
-  c.drawText(kCx, kOfflineLabelY, "OFFLINE GAME", 1, color::kBg);
+  c.drawText(kCx, kOfflineLabelY, kOfflineLabel, 1, color::kBg);
 }
 
 uint16_t resultColor(SeatResult r) {
@@ -374,7 +382,7 @@ void renderApp(const App& app, uint64_t nowMs, Canvas& c) {
     }
   }
   statusRing(app, nowMs, c);
-  // Clear of the "Offline game" button and of the lower seats.
+  // Clear of the "Local game" button and of the lower seats.
   bool top = hasOfflineButton(app.screen()) || app.screen() == Screen::Game || app.screen() == Screen::OfflineGame;
   toast(app, nowMs, c, top ? 52 : 318);
 }

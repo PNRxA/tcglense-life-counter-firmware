@@ -11,6 +11,7 @@
 // Angles are in degrees, clockwise from 12 o'clock.
 #pragma once
 #include <stddef.h>
+#include <stdlib.h>
 
 #include <vector>
 
@@ -82,10 +83,26 @@ inline int offlineFormRowAt(int y) {
   return -1;
 }
 
-// The "OFFLINE GAME" label over an offline game: centre y, size.
-constexpr int kOfflineLabelY = 16, kOfflineLabelW = 84, kOfflineLabelH = 12;
+// A row that can be tapped: centre y, size; centred on the screen.
+struct TapRow {
+  int y, w, h;
+};
+// The offline game's menu (Resume, New game, Back) and its replace warning (Keep, Delete).
+constexpr TapRow kOfflineMenuRows[3] = {{142, 300, 60}, {208, 260, 40}, {260, 260, 40}};
+constexpr TapRow kOfflineReplaceRows[2] = {{192, 260, 44}, {246, 260, 44}};
+// Which of the rows a touch is on, or -1.
+template <int N>
+inline int tapRowAt(const TapRow (&rows)[N], int x, int y) {
+  for (int i = 0; i < N; i++)
+    if (abs(x - kScreenW / 2) <= rows[i].w / 2 && abs(y - rows[i].y) <= rows[i].h / 2) return i;
+  return -1;
+}
 
-// The "Offline game" button of the Wi-Fi and pairing screens.
+// The label over an offline game (on screen: a "local game"): text, centre y, size.
+constexpr char kOfflineLabel[] = "LOCAL GAME";
+constexpr int kOfflineLabelY = 16, kOfflineLabelW = 72, kOfflineLabelH = 12;
+
+// The "Local game" button of the Wi-Fi and pairing screens.
 constexpr int kOfflineButtonY = 304;
 constexpr int kOfflineButtonW = 180, kOfflineButtonH = 36;
 // Is a touch on it (or just off its edge)?

@@ -391,7 +391,7 @@ void App::gameGone(long long gameId, uint64_t nowMs) {
 }
 
 void App::setGames(std::vector<DeviceGame> list) {
-  // "Offline game" keeps the focus, wherever it moves to.
+  // "Local game" keeps the focus, wherever it moves to.
   bool offline = pickerFocus_ > (int)games_.size();
   games_.swap(list);
   int newGame = (int)games_.size();
@@ -986,7 +986,7 @@ void App::saveOffline(uint64_t nowMs, bool retry) {
   if (s != offlineSaved_) {
     if (!storage_.saveOfflineGame(s)) {
       log("OFFLINE_SAVE_FAILED");
-      if (!retry || offlineRetryAtMs_ == 0) toast("Couldn't save the offline game", nowMs);
+      if (!retry || offlineRetryAtMs_ == 0) toast("Couldn't save the local game", nowMs);
       offlineUnsaved_ = true;
       offlineRetryAtMs_ = nowMs + cfg_.offlineSaveRetryMs;
       return;
@@ -1037,7 +1037,10 @@ void App::onOfflineGesture(const Gesture& g, uint64_t nowMs) {
   bool tap = g.type == GestureType::Tap;
   if (!tap && !isBack(g)) return;
   switch (offlineScreen_) {
-    case Screen::OfflineMenu:
+    case Screen::OfflineMenu: {
+      // A row's own tap; anywhere else, the focused row's.
+      int row = tap ? tapRowAt(kOfflineMenuRows, g.x, g.y) : -1;
+      if (row >= 0) offlineMenuFocus_ = row;
       if (!tap || offlineMenuFocus_ == 2) return closeOffline(nowMs);
       if (offlineMenuFocus_ == 0) {
         log("OFFLINE_RESUME seats=" + std::to_string(offline_.seats()) + " lives=" + offline_.lives());
@@ -1045,6 +1048,7 @@ void App::onOfflineGesture(const Gesture& g, uint64_t nowMs) {
       }
       offlineForm_.focus = OfflineForm::Players;
       return showOffline(Screen::OfflineNew);
+    }
     case Screen::OfflineNew: {
       if (!tap) return offline_.exists() ? showOffline(Screen::OfflineMenu) : closeOffline(nowMs);
       int row = offlineFormRowAt(g.y);
@@ -1056,10 +1060,15 @@ void App::onOfflineGesture(const Gesture& g, uint64_t nowMs) {
       offlineReplaceFocus_ = false;
       return showOffline(Screen::OfflineReplace);
     }
-    case Screen::OfflineReplace:
-      // Only "Replace" itself gives up the saved game.
-      if (tap && offlineReplaceFocus_) return startOffline(nowMs);
-      return showOffline(Screen::OfflineNew);
+    case Screen::OfflineReplace: {
+      // Only a tap on "Delete" while it has the focus gives up the saved game.
+      int row = tap ? tapRowAt(kOfflineReplaceRows, g.x, g.y) : 0;
+      if (row < 0) return;
+      if (row == 0) return showOffline(Screen::OfflineNew);
+      if (offlineReplaceFocus_) return startOffline(nowMs);
+      offlineReplaceFocus_ = true;
+      return touch();
+    }
     default:
       if (!tap) {
         saveOffline(nowMs);

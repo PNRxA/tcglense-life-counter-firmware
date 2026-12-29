@@ -44,13 +44,14 @@ enum class Screen {
   Finished,        // a finished game's results
   Settings,        // Wi-Fi setup / forget pairing / back
   // The offline game's own screens: an overlay over whichever is underneath.
+  // On screen it is always a "local game"; "offline" is its name in the code.
   OfflineMenu,     // a game is saved: resume it / start another / back
   OfflineNew,      // players / starting life, then Start
   OfflineReplace,  // starting would delete the saved game: keep / replace
   OfflineGame,     // the game screen, on the counter alone
 };
 const char* screenName(Screen s);
-// Has the "Offline game" button (layout.h: offlineButtonAt()).
+// Has the "Local game" button (layout.h: offlineButtonAt()).
 bool hasOfflineButton(Screen s);
 
 struct AppConfig {
@@ -157,7 +158,7 @@ class App {
   // Picker
   const std::vector<DeviceGame>& games() const { return games_; }
   bool gamesLoaded() const { return gamesLoaded_; }
-  // games().size() -> "New game", one more -> "Offline game" (both there before the list is).
+  // games().size() -> "New game", one more -> "Local game" (both there before the list is).
   int pickerFocus() const { return pickerFocus_; }
   int pickerItems() const { return (int)games_.size() + 2; }
   bool starting() const { return start_.pending || start_.inFlight; }

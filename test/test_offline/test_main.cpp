@@ -361,6 +361,31 @@ void test_menu_resume_new_back() {
   TEST_ASSERT_EQUAL(0, r.storage.offlineTries);  // nothing changed
 }
 
+void test_menu_rows_by_tap() {
+  const Screen want[3] = {Screen::OfflineGame, Screen::OfflineNew, Screen::WifiConnecting};
+  for (int focus = 0; focus < 3; focus++) {
+    for (int row = 0; row < 3; row++) {
+      const TapRow& t = kOfflineMenuRows[row];
+      for (int dy : {-t.h / 2, 0, t.h / 2}) {
+        Rig r(false, WifiState::Connecting, "1;20;1;20,13");
+        r.button();
+        r.knob(focus);
+        r.tap(180, t.y + dy);
+        r.on(want[row]);
+        TEST_ASSERT_EQUAL_STRING("20,13", r.lives().c_str());
+      }
+    }
+    // Anywhere else: the focused row.
+    for (int y : {66, 180, 234, 320}) {
+      Rig r(false, WifiState::Connecting, "1;20;1;20,13");
+      r.button();
+      r.knob(focus);
+      r.tap(180, y);
+      r.on(want[focus]);
+    }
+  }
+}
+
 void test_form() {
   Rig r(false, WifiState::Connecting);
   r.button();
@@ -421,12 +446,43 @@ void test_replace_warning() {
   r.knob(1);
   r.back(GestureType::LongPress);
   untouched();
+  const int keep = kOfflineReplaceRows[0].y, del = kOfflineReplaceRows[1].y;
   toWarning();
   r.knob(1);
-  r.tap();
+  r.tap(180, keep);  // where the tap lands counts, not the focus
+  untouched();
+  // Off the rows - above, between, below, beside - nothing happens, whatever has the focus.
+  toWarning();
+  for (bool rep : {false, true}) {
+    r.knob(rep ? 1 : -1);
+    for (int y : {40, 142, (keep + del) / 2, 296, 340}) r.tap(180, y);
+    r.tap(20, keep);
+    r.tap(340, del);
+    r.on(Screen::OfflineReplace);
+    TEST_ASSERT_EQUAL(rep, r.app.offlineReplaceFocused());
+    TEST_ASSERT_EQUAL(0, r.storage.offlineTries);
+  }
+  r.back();
+  untouched();
+  // The first tap on "Delete" only moves the focus there, the second one deletes.
+  toWarning();
+  uint32_t rev = r.app.revision();
+  r.tap(180, del);
+  r.on(Screen::OfflineReplace);
+  TEST_ASSERT_TRUE(r.app.offlineReplaceFocused());
+  TEST_ASSERT_TRUE(r.app.revision() != rev);  // redrawn
+  TEST_ASSERT_EQUAL_STRING("20,13", r.lives().c_str());
+  TEST_ASSERT_EQUAL(0, r.storage.offlineTries);
+  r.tap(180, del);
   r.on(Screen::OfflineGame);
   TEST_ASSERT_EQUAL_STRING("1;40;0;40,40,40,40", r.storage.offline.c_str());
   TEST_ASSERT_EQUAL(1, r.storage.offlineSaves);
+  // With the knob: one tap.
+  r.back();
+  toWarning();
+  r.knob(1);
+  r.tap(180, del);
+  r.on(Screen::OfflineGame);
 }
 
 void test_corrupt_save_is_no_save() {
@@ -480,7 +536,7 @@ void test_failed_save_is_retried_slowly() {
   r.button();
   r.start();
   r.on(Screen::OfflineGame);  // playable all the same
-  TEST_ASSERT_EQUAL_STRING("Couldn't save the offline game", r.app.message(r.now).c_str());
+  TEST_ASSERT_EQUAL_STRING("Couldn't save the local game", r.app.message(r.now).c_str());
   TEST_ASSERT_EQUAL(1, r.storage.offlineTries);
   for (int i = 0; i < 119; i++) {  // turning for 29.75 s
     r.knob(1);
@@ -675,6 +731,7 @@ int main(int, char**) {
   RUN_TEST(test_deleted_game_does_not_shift_the_focus_onto_it);
   RUN_TEST(test_from_the_picker_while_starting);
   RUN_TEST(test_menu_resume_new_back);
+  RUN_TEST(test_menu_rows_by_tap);
   RUN_TEST(test_form);
   RUN_TEST(test_replace_warning);
   RUN_TEST(test_corrupt_save_is_no_save);

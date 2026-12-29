@@ -347,6 +347,13 @@ void test_render_game_highlights_selected() {
   }
 }
 
+static int countIn(int x0, int y0, int x1, int y1, uint16_t color) {
+  int n = 0;
+  for (int y = y0; y <= y1; y++)
+    for (int x = x0; x <= x1; x++) n += g_buf[(size_t)y * 360 + x] == color;
+  return n;
+}
+
 void test_render_every_screen() {
   FakeStorage st;
   FakeRng rng;
@@ -394,7 +401,10 @@ void test_render_every_screen() {
   renderApp(app, 5000, c);
   app.setWifi(WifiState::Connecting, 5000);
   app.tick(6000);
-  renderApp(app, 6000, c);  // offline badge + unsent count
+  renderApp(app, 6000, c);  // "NO WI-FI" + unsent count
+  // The status word stays within the local game label's space, clear of the seats.
+  TEST_ASSERT_EQUAL_HEX16(color::kBad, c.at(180 - kOfflineLabelW / 2 + 4, kOfflineLabelY));
+  TEST_ASSERT_EQUAL(0, countIn(130, kOfflineLabelY + kOfflineLabelH / 2 + 1, 230, 50, color::kBad));
   Gesture back;
   back.type = GestureType::LongPress;
   app.onGesture(back, 6000);
@@ -407,13 +417,6 @@ void test_render_every_screen() {
   TEST_ASSERT_TRUE(app.screen() == Screen::Settings);
   renderApp(app, 6000, c);
   TEST_ASSERT_TRUE(inked() > 1000);
-}
-
-static int countIn(int x0, int y0, int x1, int y1, uint16_t color) {
-  int n = 0;
-  for (int y = y0; y <= y1; y++)
-    for (int x = x0; x <= x1; x++) n += g_buf[(size_t)y * 360 + x] == color;
-  return n;
 }
 
 // The button is drawn where offlineButtonAt() takes it, alone in its band and
@@ -474,7 +477,7 @@ void test_offline_label_is_clear_of_the_seats() {
                                        textWidth(9, r.nameScale), 8 * r.nameScale), m.c_str());
     }
   }
-  TEST_ASSERT_TRUE(textWidth(12, 1) < kOfflineLabelW);
+  TEST_ASSERT_TRUE(textWidth(std::string(kOfflineLabel).size(), 1) < kOfflineLabelW);
 }
 
 void test_render_offline_screens() {
@@ -495,7 +498,7 @@ void test_render_offline_screens() {
     g.y = y;
     app.onGesture(g, 0);
   };
-  // The list isn't there yet, the offline item is.
+  // The list isn't there yet, the "Local game" item is.
   app.onKnob(1, 0);
   renderApp(app, 0, c);
   TEST_ASSERT_TRUE(countIn(40, 142, 320, 218, color::kSeatSelected) > 15000);

@@ -92,6 +92,7 @@ Commands:
   ascii                   print the current screen as ASCII art
   forget                  delete the state file (the next run pairs again)
   quit                    exit 0
+"offline" here and in the event lines is what the screen calls a local game.
 Exit codes: 0 ok, 2 a wait timed out, 3 an expectation failed, 4 bad usage.
 )";
 
@@ -344,10 +345,10 @@ class Sim {
     if (c == "offline-resume") {
       int r = offline();
       if (r) return r;
-      return offlineChoose(Screen::OfflineMenu, -App::kOfflineMenuItems, Screen::OfflineGame);
+      return offlineChoose(Screen::OfflineMenu, 0, kOfflineMenuRows[0], Screen::OfflineGame);
     }
-    if (c == "offline-replace") return offlineChoose(Screen::OfflineReplace, 1, Screen::OfflineGame);
-    if (c == "offline-keep") return offlineChoose(Screen::OfflineReplace, -1, Screen::OfflineNew);
+    if (c == "offline-replace") return offlineChoose(Screen::OfflineReplace, 1, kOfflineReplaceRows[1], Screen::OfflineGame);
+    if (c == "offline-keep") return offlineChoose(Screen::OfflineReplace, 0, kOfflineReplaceRows[0], Screen::OfflineNew);
     if (c == "expect-screen") {
       std::lock_guard<std::mutex> l(mu_);
       std::string s = screenName(app_->screen());
@@ -532,14 +533,15 @@ class Sim {
     return app_->offlineOpen() ? 0 : fail(3, "the offline game didn't open");
   }
 
-  // On `from`: turn the knob by `steps`, tap, and be on `to`.
-  int offlineChoose(Screen from, int steps, Screen to) {
+  // On `from`: turn the knob by `steps`, tap `row`, and be on `to`.
+  int offlineChoose(Screen from, int steps, const TapRow& row, Screen to) {
     std::lock_guard<std::mutex> l(mu_);
     if (app_->screen() != from) return fail(3, std::string("not on ") + screenName(from));
-    app_->onKnob(steps, nowMs());
+    if (steps) app_->onKnob(steps, nowMs());
     Gesture g;
     g.type = GestureType::Tap;
-    g.x = g.y = 180;
+    g.x = 180;
+    g.y = row.y;
     app_->onGesture(g, nowMs());
     return app_->screen() == to ? 0 : fail(3, std::string("screen is ") + screenName(app_->screen()));
   }
@@ -551,12 +553,12 @@ class Sim {
     uint64_t t = nowMs();
     Gesture g;
     g.type = GestureType::Tap;
-    g.x = g.y = 180;
+    g.x = 180;
     if (app_->screen() == Screen::OfflineMenu) {
-      app_->onKnob(1 - app_->offlineMenuFocus(), t);  // "New game"
+      g.y = kOfflineMenuRows[1].y;  // "New game"
       app_->onGesture(g, t);
     }
-    if (app_->screen() != Screen::OfflineNew) return fail(3, "New offline game didn't open");
+    if (app_->screen() != Screen::OfflineNew) return fail(3, "New local game didn't open");
     g.y = kOfflineFormRowY[0];
     app_->onGesture(g, t);
     app_->onKnob(players - app_->offlineForm().players, t);

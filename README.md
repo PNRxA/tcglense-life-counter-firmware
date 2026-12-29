@@ -9,7 +9,7 @@ changes them with the knob. Every change lands in the same life-counter
 history the TCGLense app writes, so undo, play stats, deck records and league
 standings see no difference — and changes made in the app show up on the
 device within a moment. Without Wi-Fi or an account it still keeps score, as an
-[offline game](#how-it-works) that stays on the counter.
+[local game](#how-it-works) that stays on the counter.
 
 > [!WARNING]
 > **This firmware has never run on real hardware.** Nobody has flashed it
@@ -48,7 +48,8 @@ amplifier is switched off at boot).
    and approve. The device stores its token (with the server it belongs to)
    in flash.
 3. **Choose a game.** A wheel of the account's active games (name, seat
-   count, totals) plus **+ New game** and **Offline game**. Turn the knob to scroll, tap to open.
+   count, totals) plus **+ New game** and **Local game**. Turn the knob to
+   scroll, tap to open.
    New game: *Players* (1–12), *Life* (1–9999; steps of 1 up to 10, then 5),
    *Format* (none / Commander / Standard / Brawl), then *Start*. The knob
    changes the highlighted field; tap a row to highlight it, tap **Start** to
@@ -65,20 +66,22 @@ amplifier is switched off at boot).
    (game → list, new game → list). On the game list (and the pairing screen)
    a long press opens **Settings**: re-open the Wi-Fi/server setup portal,
    forget the pairing, back.
-6. **Offline game.** Life totals without Wi-Fi, a server or an account. The
-   **Offline game** button is on the Wi-Fi setup, "Connecting…" and pairing
+6. **Local game.** Life totals without Wi-Fi, a server or an account. The
+   **Local game** button is on the Wi-Fi setup, "Connecting…" and pairing
    screens, so it works before the first setup and while the counter is still
    connecting; on the game list it is the last item, also while the list
    can't be loaded. Choose *Players* and *Life*, then *Start*. It plays like any
-   other game, with `OFFLINE GAME` at the top. A long press or a left-to-right
-   swipe leaves it and saves it. The counter keeps **one** offline game: with
-   one saved the button offers *Resume*, *New game* or *Back*, and starting
-   another first warns that it deletes the saved one (*Keep saved game* is the
-   default).
+   other game, with `LOCAL GAME` at the top. A long press or a left-to-right
+   swipe leaves it and saves it. The counter keeps **one** local game: with
+   one saved the button offers *Resume*, *New game* or *Back* (tap one, or turn
+   the knob and tap), and starting another first warns that it deletes the saved
+   one. There *Keep saved game* is highlighted; only a tap on *Delete, start new*
+   while that is highlighted deletes, so by touch alone it takes two: the first
+   highlights it. A tap beside the two does nothing.
 
 The outer ring is the status light: green = in sync, amber = changes waiting
-to be sent or the server is being retried (`RETRYING`), red = offline
-(`OFFLINE`, plus an "N unsent" badge on the game screen), grey = the offline
+to be sent or the server is being retried (`RETRYING`), red = no
+Wi-Fi (`NO WI-FI`, plus an "N unsent" badge on the game screen), grey = a local
 game's screens, where the connection doesn't matter. The backlight dims
 after 2 minutes without input and turns off after 10; the first touch or
 detent only wakes it.
@@ -87,9 +90,9 @@ detent only wakes it.
 lightly, going back double-clicks and a finished game buzzes. On the game
 screen the LED ring glows in the selected seat's colour, brightening for a
 moment when life goes up and darkening when it goes down; every other LED
-turns red while offline or amber while retrying (not in an offline game). Both
+turns red without Wi-Fi or amber while retrying (not in a local game). Both
 follow the backlight, and stay off until the counter has been online once since
-it started and while the setup hotspot is open, to spare the battery; an offline
+it started and while the setup hotspot is open, to spare the battery; a local
 game played then is silent and dark too. Build with `-DTCGD_HAPTICS=0` or
 `-DTCGD_LED_RING=0` to switch either off. The Waveshare build has vibration
 only.
@@ -114,13 +117,13 @@ only.
 - **Leaving setup** (*Exit* or a long press) with a saved Wi-Fi that is failing
   goes back to trying it; the hotspot returns after 3 more minutes without a
   connection. With no Wi-Fi saved the hotspot always stays available.
-- **An offline game is never uploaded** and can't be turned into a tracked one.
+- **A local game is never uploaded** and can't be turned into a tracked one.
   It is saved in flash when it starts, when it is left, and about 2 s after the
   last turn (every 10 s during continuous turning), so a power cut loses a few
   seconds at most. It survives restarts, forgetting the pairing and changing the
   server; only starting another one, or erasing the flash, removes it. Saved
   data that can't be read counts as no saved game.
-- **While an offline game is open** (its menu and form included) the rest goes
+- **While a local game is open** (its menu and form included) the rest goes
   on underneath: Wi-Fi connects, a pairing code already shown can be approved,
   and buffered changes to tracked games are sent. The game list isn't refreshed,
   no new pairing code is requested, and other players' changes to a tracked game
@@ -140,7 +143,7 @@ only.
   landed. Turns made meanwhile accumulate separately and are never merged
   into a change already sent. At most one request per seat is in flight and
   at most ~4 writes a second in all.
-- **Offline:** turns keep accumulating (bounded per seat) and are replayed as
+- **Without Wi-Fi:** in a tracked game, turns keep accumulating (bounded per seat) and are replayed as
   deltas on reconnect, so changes made in the app meanwhile are kept, never
   overwritten. Buffers live in RAM only — a power cut loses unsent turns. A
   frozen change whose first send is more than **12 hours** old is dropped (the
@@ -195,7 +198,7 @@ and is off unless the server runs with `LIFE_DEVICES_ENABLED=true`.
 The firmware takes the conservative reading wherever the contract is silent:
 
 - **12 hours "from the first send"** is counted from the first send
-  *attempt*. A change frozen while offline and never sent has no expiry: the
+  *attempt*. A change frozen without Wi-Fi and never sent has no expiry: the
   server has never seen its `change_id`, so it can't apply twice.
 - A write answered **`400`/`415`** (named only among the body checks) is
   dropped like a `422` — resending the identical body can't succeed — and the
@@ -373,7 +376,7 @@ Everything that isn't hardware glue lives in `lib/tcgd_core` as plain C++ and
 is unit-tested on the host:
 
 ```sh
-pio test -e native                              # Unity tests: protocol, sync, app, offline game, layout, input, rendering
+pio test -e native                              # Unity tests: protocol, sync, app, local game, layout, input, rendering
 python3 -m unittest tools/test_tools.py -v      # lifesim vs the mock server, end to end (builds lifesim)
 python3 -m unittest tools/test_flash.py -v      # scripts/flash.sh in --dry-run
 ```
@@ -388,6 +391,7 @@ panel. It runs the two network channels on two threads, like the firmware.
 
 ```sh
 tools/build_sim.sh
+mkdir -p out
 .pio/sim/lifesim --server http://127.0.0.1:18080 --script \
   "wait APPROVED 120; wait GAMES; new-game 4 40 Commander; wait STARTED; turn 2 -3; wait WRITE; render out/game.png; ascii"
 .pio/sim/lifesim --server … --stdin             # one command per line, "DONE <cmd>" after each
@@ -397,7 +401,8 @@ python3 tools/contact_sheet.py out/layouts docs/layouts.png
 
 It prints the user code and verification URL as `PAIR code=… url=…` (approve
 it in TCGLense, or with the mock's `/mock/approve`), keeps the token and the
-offline game in `.lifesim.json` (mode 0600), and prints one stable line per event:
+local game in `.lifesim.json` (mode 0600), and prints one stable line per event
+(the simulator and the code call a local game "offline"):
 
 ```
 PAIR code=ABCD-EFGH url=http://localhost:5173/life-devices/pair?code=ABCD-EFGH expires_in=600 interval=5
@@ -419,9 +424,14 @@ OFFLINE_SAVED lives=40,40,37,40
 down` or `--wifi portal` starts it without ever having been online:
 
 ```sh
-.pio/sim/lifesim --server http://127.0.0.1:1 --wifi portal --script \
+mkdir -p out
+.pio/sim/lifesim --server http://127.0.0.1:1 --wifi portal --state-file "$(mktemp -d)/state.json" --script \
   "offline-new 4 40; turn 2 -3; wait OFFLINE_SAVED; wait OFFLINE_SAVED; render out/offline.png"
 ```
+
+The new state file means no game is saved yet. With one saved, `offline-new`
+stops at the replace warning; follow it with `offline-replace` to start the new
+game (or `offline-keep`).
 
 ### Mock server
 
@@ -443,7 +453,7 @@ server URL in the setup portal.
 
 `tools/live_e2e.py` signs in as a user, and plays that user through the
 normal session API while lifesim plays the device: approve the pairing, start
-a game on the device, turn the knob, change life in "the app", go offline,
+a game on the device, turn the knob, change life in "the app", drop Wi-Fi,
 finish, rematch, delete, open a game started in the app, unpair — checking
 the server's own view of the game after every step.
 
@@ -461,10 +471,10 @@ Exactly what ran, on 2026-12-29 (Linux host, PlatformIO 6.2.0; the live API run 
 
 | What | How | Result |
 |---|---|---|
-| Host unit tests | `pio test -e native` — 7 Unity suites over `lib/tcgd_core`: protocol + URLs + backoff, the per-seat sync engine, the App state machine (every status the contract names, both channels, offline, pairing), the offline game (every way in, saving, replacing, Wi-Fi and pairing changes under it), layout/hit-test for 1..12 seats + knob + gestures + renderer + seat colours, vibration + LED ring logic, when the setup hotspot opens and closes and which requests it answers | **104/104 pass** |
-| Firmware compiles | `pio run -e jc3636k718c -e ws-knob-18` on `platformio/espressif32@8.0.0` (arduino-esp32 3.3.12), GFX Library for Arduino 1.7.0, WiFiManager 2.0.17, ArduinoJson 7.2.1 | **both build**, no warnings in this repo's code. `jc3636k718c`: RAM 52,448 B (16.0 % of 320 KB), flash 1,485,266 B (22.7 % of the 6.25 MB app slot); `ws-knob-18`: the same RAM, flash 1,484,918 B. `-t merged` writes a 1.58 MB full image |
-| Simulator vs mock server | `python3 -m unittest tools/test_tools.py` — 14 scenarios: pairing (incl. rate-limited and expired codes), start + coalesced write, long poll of an app-side change, a lost response retried byte for byte and answered `duplicate`, 503 backoff, finish (both the poll-first and the `409` path), delete, revoke → re-pair, token reuse + picking a listed game, offline replay composing with an app-side change, an offline game before any Wi-Fi and across restarts, rendering | **14/14 pass** |
-| Simulator vs the real TCGLense API | `tools/live_e2e.py` against the API built from `PNRxA/tcglense` branch `feat/life-counter-device` at commit `86c2eed` (SQLite, `SEED_DUMMY_DATA=true`, `LIFE_DEVICES_ENABLED=true`, port 18080), signed in as the seeded account | **13/13 steps pass**: pair (code + QR URL, preview, approve, token), the app shows the device online, start a 4-seat Commander game, a −3 turn lands as one `adjust` event, a lost answer is resent with the same `change_id` and answered `duplicate: true` (applied once), an app-side change reaches the device through the long poll in ~0.04 s, device and app deltas compose after an offline spell, a finish seen by the poll drops the buffered change, a write meeting a finished game gets `409 game_finished` → dropped → re-read → results, rematch, delete → back to the list, a game started in the app is listed and opened, unpair → `401` → token wiped → new code |
+| Host unit tests | `pio test -e native` — 7 Unity suites over `lib/tcgd_core`: protocol + URLs + backoff, the per-seat sync engine, the App state machine (every status the contract names, both channels, no Wi-Fi, pairing), the local game (every way in, saving, menu and replace-warning taps, Wi-Fi and pairing changes under it), layout/hit-test for 1..12 seats + knob + gestures + renderer + seat colours, vibration + LED ring logic, when the setup hotspot opens and closes and which requests it answers | **105/105 pass** |
+| Firmware compiles | `pio run -e jc3636k718c -e ws-knob-18` on `platformio/espressif32@8.0.0` (arduino-esp32 3.3.12), GFX Library for Arduino 1.7.0, WiFiManager 2.0.17, ArduinoJson 7.2.1 | **both build**, no warnings in this repo's code. `jc3636k718c`: RAM 52,448 B (16.0 % of 320 KB), flash 1,485,166 B (22.7 % of the 6.25 MB app slot); `ws-knob-18`: the same RAM, flash 1,484,846 B. `-t merged` writes a 1.58 MB full image |
+| Simulator vs mock server | `python3 -m unittest tools/test_tools.py` — 14 scenarios: pairing (incl. rate-limited and expired codes), start + coalesced write, long poll of an app-side change, a lost response retried byte for byte and answered `duplicate`, 503 backoff, finish (both the poll-first and the `409` path), delete, revoke → re-pair, token reuse + picking a listed game, replay after a Wi-Fi drop composing with an app-side change, a local game before any Wi-Fi and across restarts, rendering | **14/14 pass** |
+| Simulator vs the real TCGLense API | `tools/live_e2e.py` against the API built from `PNRxA/tcglense` branch `feat/life-counter-device` at commit `86c2eed` (SQLite, `SEED_DUMMY_DATA=true`, `LIFE_DEVICES_ENABLED=true`, port 18080), signed in as the seeded account | **13/13 steps pass**: pair (code + QR URL, preview, approve, token), the app shows the device online, start a 4-seat Commander game, a −3 turn lands as one `adjust` event, a lost answer is resent with the same `change_id` and answered `duplicate: true` (applied once), an app-side change reaches the device through the long poll in ~0.04 s, device and app deltas compose after a spell without Wi-Fi, a finish seen by the poll drops the buffered change, a write meeting a finished game gets `409 game_finished` → dropped → re-read → results, rematch, delete → back to the list, a game started in the app is listed and opened, unpair → `401` → token wiped → new code |
 | Flash script | `python3 -m unittest tools/test_flash.py` — `scripts/flash.sh --dry-run` paths, checksums, port detection, image-kind checks, constants vs the real build's `flash_args.json` | **14/14 pass** (never run against a device) |
 | CI | `.github/workflows/build.yml` runs all of the above except the live API run | see the Actions tab |
 
@@ -516,7 +526,7 @@ Do these in order with `pio device monitor` open (USB CDC, 115200).
    that a long press, *Exit*, a server-only save and a new Wi-Fi each leave it.
    With the router off, *Exit* must keep the hotspot away for 3 minutes (the
    screen says "Connecting..." only if the counter hasn't been online since it
-   started, `OFFLINE` otherwise). A wrong password followed by the right one
+   started, `NO WI-FI` otherwise). A wrong password followed by the right one
    must join. From the home network, `http://<the counter's address>/` must
    answer 403 while the hotspot is up.
 10. **HTTPS.** Pair against `https://tcglense.com` (or your HTTPS instance);
@@ -533,7 +543,7 @@ Do these in order with `pio device monitor` open (USB CDC, 115200).
 16. **LED ring.** It matches the selected seat's colour (red and green swapped:
     colour order), all LEDs light, none flash at random, and it is dark during
     Wi-Fi setup.
-17. **Offline game.** Start one from the setup screen, turn some totals, wait
+17. **Local game.** Start one from the setup screen, turn some totals, wait
     3 s and unplug: it must be there to resume after a restart. While it is open,
     joining the hotspot and saving a Wi-Fi must not leave it.
 18. **On battery.** Unplug USB-C and do the first-time setup (flash the full
@@ -550,7 +560,7 @@ the assumptions above become facts.
 |---|---|
 | Screen dark, log running | Backlight polarity (checklist 2), init table (3). |
 | Stuck on "Connecting… to Wi-Fi" | Wrong password or a 5 GHz-only network. After 3 minutes of failing the setup hotspot opens again; or long-press that screen to open it now. |
-| No Wi-Fi at the table | Tap *Offline game* on the setup, "Connecting…" or pairing screen; on the game list it is the last item. |
+| No Wi-Fi at the table | Tap *Local game* on the setup, "Connecting…" or pairing screen; on the game list it is the last item. |
 | "Getting a pairing code…" forever, `RETRYING` | The server URL (Settings shows it) or the server lacks `LIFE_DEVICES_ENABLED=true` (the routes then 404). |
 | Pairing code rejected in TCGLense | Codes expire after 10 minutes — tap the screen once the countdown says expired for a new one. A printer's pairing page doesn't take life-counter codes. |
 | "This device was removed - pair it again" | The device was unpaired in TCGLense, or the password was reset. Approve the new code. |
@@ -567,7 +577,7 @@ src/                 Arduino glue: board_pins.h (THE pin map), display (ST77916 
                      (WS2812 ring), main (tasks + UI loop)
 lib/tcgd_core/       pure C++ (no Arduino): protocol, game_sync (coalescing,
                      change_id, retries), app (state machine),
-                     offline_game (the one game kept on the counter), layout
+                     offline_game (the one local game kept on the counter), layout
                      (1..12 seats + hit-test), input (knob, gestures), feedback
                      (what the motor and LEDs do), canvas + screens (the
                      renderer), portal_policy + portal_guard (when the setup
