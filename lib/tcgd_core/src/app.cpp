@@ -109,6 +109,11 @@ void App::begin(const StoredSettings& s, uint64_t nowMs) {
     settings_.deviceId = 0;
     settings_.deviceName.clear();
   }
+  // Whatever flash holds, only what the knob can set.
+  int led = std::max(0, std::min(100, settings_.ledBrightness));
+  settings_.ledBrightness = (led + kLedBrightnessStep / 2) / kLedBrightnessStep * kLedBrightnessStep;
+  savedBrightness_ = settings_.ledBrightness;
+  editBrightness_ = false;
   screen_ = paired() ? Screen::Picker : Screen::Pairing;
   listStale_ = true;
   (void)nowMs;
@@ -303,7 +308,11 @@ void App::drainNotices(GameSync& s, uint64_t nowMs) {
         " player=" + std::to_string(n.playerId) + " delta=" + std::to_string(n.delta) +
         (n.code.empty() ? "" : " code=" + n.code));
     switch (n.kind) {
-      case SyncNotice::Kind::DroppedStale: toast("An unsent change (12 h old) was dropped", nowMs); break;
+      case SyncNotice::Kind::DroppedStale:
+        toast("An unsent change (12 h old) was dropped", nowMs);
+        // It may have landed, and the seat was held at its old total.
+        if (s.gameId() == openGameId_) needRead_ = true;
+        break;
       case SyncNotice::Kind::DroppedRejected: toast("The server refused a change", nowMs); break;
       case SyncNotice::Kind::DroppedGame: toast("Unsent changes were dropped", nowMs); break;
       case SyncNotice::Kind::DroppedFinished: toast("Game over - unsent changes dropped", nowMs); break;
@@ -420,6 +429,8 @@ void App::tick(uint64_t nowMs) {
     if (s->bufferedCount() + s->frozenCount() != before) touch();
   }
   reapSyncs();
+  // The settings can close under the user (portal, unpaired, another server).
+  if (editBrightness_ && (screen() != Screen::Settings || nowMs >= editUntil_)) finishBrightnessEdit();
   if (screen_ == Screen::Picker && paired() && nowMs - listAtMs_ >= cfg_.listRefreshMs) listStale_ = true;
   // Repaint once a second for the pairing countdown, and when a toast expires.
   if (screen() == Screen::Pairing && nowMs / 1000 != lastSecond_) {
@@ -493,6 +504,7 @@ bool App::nextRequest(Channel ch, uint64_t nowMs, HttpRequest& req, uint32_t& ti
   if (needRead_ && openGameId_ != 0) {
     o.op = Op::Read;
     o.gameId = openGameId_;
+    if (const GameSync* s = syncFor(openGameId_)) o.epoch = s->epoch();
     req.method = "GET";
     req.path = gamePath(openGameId_, "", 0);
     out_[i] = o;
@@ -707,8 +719,16 @@ void App::handleMain(Outstanding& o, const HttpResponse& r, uint64_t nowMs) {
         return netFail(Channel::Main, "read", e, nowMs);
       }
       netOk(Channel::Main);
+      GameSync* s = syncFor(o.gameId);
+      if (s && s->epoch() != o.epoch && s->game().version != p.game.version) {
+        // A poll sent earlier was adopted meanwhile; which is newer is unknown.
+        // Read again, once: no poll goes out before that. A finish is final.
+        if (o.gameId == openGameId_) needRead_ = !s->game().finished();
+        log("READ_STALE game=" + std::to_string(o.gameId));
+        return;
+      }
       if (o.gameId == openGameId_) needRead_ = false;
-      if (GameSync* s = syncFor(o.gameId)) {
+      if (s) {
         s->adopt(p.game);
         adopted(*s, "read");
         drainNotices(*s, nowMs);
@@ -726,6 +746,7 @@ void App::handleMain(Outstanding& o, const HttpResponse& r, uint64_t nowMs) {
       bool dup = r.status == 200 && parseLifeResponse(r.body.data(), r.body.size(), lr, err) && lr.duplicate;
       const char* vn = v == WriteVerdict::Applied         ? "applied"
                        : v == WriteVerdict::AppliedNoGame ? "applied-no-game"
+                       : v == WriteVerdict::AppliedLate   ? "applied-late"
                        : v == WriteVerdict::Retry         ? "retry"
                        : v == WriteVerdict::Dropped       ? "dropped"
                        : v == WriteVerdict::DroppedGame   ? "dropped-game"
@@ -737,6 +758,10 @@ void App::handleMain(Outstanding& o, const HttpResponse& r, uint64_t nowMs) {
         case WriteVerdict::Applied:
           netOk(Channel::Main);
           adopted(*s, "write");
+          break;
+        case WriteVerdict::AppliedLate:
+          netOk(Channel::Main);
+          if (o.gameId == openGameId_ && !s->game().finished()) needRead_ = true;
           break;
         case WriteVerdict::AppliedNoGame:
         case WriteVerdict::Dropped:
@@ -796,7 +821,16 @@ void App::onKnob(int steps, uint64_t nowMs) {
       touch();
       break;
     case Screen::Settings: {
-      int f = std::max(0, std::min(kSettingsItems - 1, settingsFocus_ + steps));
+      if (editBrightness_) {
+        editUntil_ = nowMs + cfg_.editMs;
+        int v = std::max(0, std::min(100, settings_.ledBrightness + steps * kLedBrightnessStep));
+        if (v != settings_.ledBrightness) {
+          settings_.ledBrightness = v;
+          touch();
+        }
+        break;
+      }
+      int f = std::max(0, std::min(settingsRows() - 1, settingsFocus_ + steps));
       if (f != settingsFocus_) {
         settingsFocus_ = f;
         touch();
@@ -898,24 +932,50 @@ void App::onFinishedGesture(const Gesture& g, uint64_t nowMs) {
   }
 }
 
+SettingsRow App::settingsRow(int i) const {
+  if (i > 0 && !cfg_.ledRing) i++;
+  return (SettingsRow)i;
+}
+
+// Saves once per edit, not per detent: flash wears.
+void App::finishBrightnessEdit() {
+  if (!editBrightness_) return;
+  editBrightness_ = false;
+  if (settings_.ledBrightness != savedBrightness_) {
+    savedBrightness_ = settings_.ledBrightness;
+    storage_.saveLedBrightness(savedBrightness_);
+    log("LED brightness=" + std::to_string(savedBrightness_));
+  }
+  touch();
+}
+
 void App::onSettingsGesture(const Gesture& g, uint64_t nowMs) {
+  if (editBrightness_) {  // a tap or back ends the edit, not the settings
+    if (g.type == GestureType::Tap || isBack(g)) finishBrightnessEdit();
+    return;
+  }
   Screen back = paired() ? Screen::Picker : Screen::Pairing;
   if (isBack(g)) return setScreen(back);
   if (g.type != GestureType::Tap) return;
-  switch (settingsFocus_) {
-    case 0:
+  switch (settingsRow(settingsFocus_)) {
+    case SettingsRow::Wifi:
       portalRequested_ = true;
       log("PORTAL requested");
       setScreen(back);
       break;
-    case 1:
+    case SettingsRow::LedBrightness:
+      editBrightness_ = true;
+      editUntil_ = nowMs + cfg_.editMs;
+      touch();
+      break;
+    case SettingsRow::Forget:
       if (paired()) {
         wipeCredential("Pairing forgotten - also remove the device in TCGLense", nowMs);
       } else {
         setScreen(back);
       }
       break;
-    default:
+    case SettingsRow::Back:
       setScreen(back);
       break;
   }

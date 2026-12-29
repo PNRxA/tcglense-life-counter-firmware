@@ -53,45 +53,69 @@ void statusRing(const App& app, uint64_t nowMs, Canvas& c) {
   }
 }
 
+constexpr int kBatteryW = 20, kBatteryH = 10, kBatteryNub = 2;
+constexpr int kBatteryLabelX = kBatteryW + kBatteryNub + 4;
+
+std::string batteryLabel(const BatteryStatus& b) {
+  return b.source == PowerSource::External ? std::string("USB") : std::to_string(b.percent) + "%";
+}
+int batteryWidth(const BatteryStatus& b) { return kBatteryLabelX + textWidth(batteryLabel(b).size(), 1); }
+
 // A battery filled to its level with the percentage, or on external power a
-// solid one with a bolt and "USB": the voltage isn't the cell's then.
-void battery(const App& app, Canvas& c) {
-  const BatteryStatus& b = app.battery();
-  if (b.source == PowerSource::Unknown) return;
+// solid one with a bolt and "USB": the voltage isn't the cell's then. `x` is
+// the left edge, `y` the centre.
+void battery(const BatteryStatus& b, int x, int y, uint16_t ground, Canvas& c) {
   bool usb = b.source == PowerSource::External;
-  std::string label = usb ? std::string("USB") : std::to_string(b.percent) + "%";
-  constexpr int kBodyW = 20, kBodyH = 10, kNub = 2, kGap = 4;
-  int w = kBodyW + kNub + kGap + textWidth(label.size(), 1);
-  // A spot nothing else uses: the bottom, under the toast. In a game the centre
-  // disc, above the seat's name; with 1-2 seats there is none, so it goes under
-  // the name / on the line between the halves, on a dark pill of its own.
-  int y = 343;
-  uint16_t ground = color::kBg;
-  const GameSync* s = app.screen() == Screen::Game ? app.openSync() : nullptr;
-  if (s && s->hasGame()) {
-    size_t n = s->game().players.size();
-    y = n >= 3 ? 131 : n == 2 ? kCy : 290;
-    ground = color::kCenter;
-    if (n <= 2) c.fillPill(kCx, y, w + 16, 18, ground);
-  }
-  int x = kCx - w / 2, top = y - kBodyH / 2;
+  int top = y - kBatteryH / 2;
   uint16_t line = color::kSeatName, fill = color::kOk;
   if (usb) line = fill = color::kAccent;
   else if (b.percent <= kBatteryCritical) line = fill = color::kBad;
   else if (b.percent <= kBatteryLow) line = fill = color::kWarn;
-  c.fillRect(x, top, kBodyW, kBodyH, line);
-  c.fillRect(x + kBodyW, y - 2, kNub, 4, line);
+  c.fillRect(x, top, kBatteryW, kBatteryH, line);
+  c.fillRect(x + kBatteryW, y - 2, kBatteryNub, 4, line);
   if (usb) {
     static const uint8_t kBolt[8] = {0x04, 0x0C, 0x18, 0x3E, 0x1F, 0x06, 0x0C, 0x08};  // 6 wide
     for (int r = 0; r < 8; r++)
       for (int i = 0; i < 6; i++)
         if (kBolt[r] >> (5 - i) & 1) c.setPixel(x + 7 + i, top + 1 + r, ground);
   } else {
-    c.fillRect(x + 1, top + 1, kBodyW - 2, kBodyH - 2, ground);
-    constexpr int kFull = kBodyW - 4;
-    c.fillRect(x + 2, top + 2, (b.percent * kFull + 99) / 100, kBodyH - 4, fill);
+    c.fillRect(x + 1, top + 1, kBatteryW - 2, kBatteryH - 2, ground);
+    constexpr int kFull = kBatteryW - 4;
+    c.fillRect(x + 2, top + 2, (b.percent * kFull + 99) / 100, kBatteryH - 4, fill);
   }
-  c.drawText(x + kBodyW + kNub + kGap, y, label, 1, line, Align::Left);
+  c.drawText(x + kBatteryLabelX, y, batteryLabel(b), 1, line, Align::Left);
+}
+
+// With the life counters on screen: in the centre disc, above the seat's name.
+// With 1-2 seats there is none, so it goes under the name / on the line between
+// the halves, on a dark pill of its own.
+void gameBattery(const App& app, Canvas& c) {
+  const BatteryStatus& b = app.battery();
+  if (b.source == PowerSource::Unknown) return;
+  size_t n = app.openSync()->game().players.size();
+  int y = n >= 3 ? 131 : n == 2 ? kCy : 290, w = batteryWidth(b);
+  if (n <= 2) c.fillPill(kCx, y, w + 16, 18, color::kCenter);
+  battery(b, kCx - w / 2, y, color::kCenter, c);
+}
+
+// The bottom row of every other screen: the battery, then the version. Too
+// long a version is cut, the battery never is.
+void footer(const App& app, Canvas& c) {
+  constexpr int kY = 336, kGap = 8;
+  const BatteryStatus& b = app.battery();
+  std::string version = app.config().firmware.empty() ? "" : "v" + app.config().firmware;
+  if (b.source == PowerSource::Unknown) {
+    if (!version.empty()) text(c, kY, version, 1, color::kDim);
+    return;
+  }
+  int w = batteryWidth(b), row = w;
+  if (!version.empty()) {
+    version = fitText(version, 2 * halfWidthAt(kY + kBatteryH / 2, 6) - w - kGap, 1);
+    row += kGap + textWidth(version.size(), 1);
+  }
+  int x = kCx - row / 2;
+  battery(b, x, kY, color::kBg, c);
+  c.drawText(x + w + kGap, kY, version, 1, color::kDim, Align::Left);
 }
 
 void toast(const App& app, uint64_t nowMs, Canvas& c, int y = 318) {
@@ -106,7 +130,6 @@ void toast(const App& app, uint64_t nowMs, Canvas& c, int y = 318) {
 void wifiSetup(const App& app, Canvas& c) {
   if (app.portalClosable()) text(c, 44, "Hold: back", 1, color::kDim);
   text(c, 70, "Wi-Fi setup", 2, color::kAccent);
-  if (!app.config().firmware.empty()) text(c, 89, "v" + app.config().firmware, 1, color::kDim);
   text(c, 110, "Join this Wi-Fi:", 1, color::kDim);
   text(c, 135, app.portalSsid().empty() ? std::string("(starting...)") : app.portalSsid(), 2, color::kText);
   text(c, 168, "Password:", 1, color::kDim);
@@ -153,8 +176,8 @@ void pairing(const App& app, uint64_t nowMs, Canvas& c) {
   if (left > 0) {
     char buf[40];
     snprintf(buf, sizeof(buf), "Scan, or type the code  %u:%02u", (unsigned)(left / 60), (unsigned)(left % 60));
-    text(c, 292, buf, 1, color::kDim);
-    text(c, 308, hostOf(app.server()) + "/life-devices/pair", 1, color::kDim);
+    text(c, 288, buf, 1, color::kDim);
+    text(c, 302, hostOf(app.server()) + "/life-devices/pair", 1, color::kDim);
   } else {
     text(c, 296, "Code expired - tap for a new one", 1, color::kWarn);
   }
@@ -194,7 +217,7 @@ void picker(const App& app, Canvas& c) {
   if (app.starting()) text(c, 82, "Starting...", 1, color::kWarn);
 }
 
-void newGame(const App& app, Canvas& c) {
+void newGame(const App& app, uint64_t nowMs, Canvas& c) {
   const NewGameForm& f = app.form();
   text(c, 60, "New game", 2, color::kAccent);
   const char* labels[3] = {"Players", "Life", "Format"};
@@ -210,21 +233,40 @@ void newGame(const App& app, Canvas& c) {
   bool sf = f.focus == NewGameForm::Start;
   c.fillPill(kCx, kFormRowY[3], 150, 44, app.starting() ? color::kDim : (sf ? color::kOk : rgb565(30, 90, 55)));
   c.drawText(kCx, kFormRowY[3], app.starting() ? "Starting" : "Start", 2, color::kText);
-  text(c, 330, "Turn: change  Tap: next / start", 1, color::kDim);
+  if (app.message(nowMs).empty()) text(c, 322, "Turn: change  Tap: next", 1, color::kDim);
 }
 
-void settings(const App& app, Canvas& c) {
-  text(c, 60, "Settings", 2, color::kAccent);
-  text(c, 92, app.paired() ? "Paired as " + app.deviceName() : std::string("Not paired"), 1, color::kText);
-  text(c, 108, hostOf(app.server()), 1, color::kDim);
-  text(c, 124, "Firmware " + app.config().firmware, 1, color::kDim);
-  const char* items[App::kSettingsItems] = {"Wi-Fi & server", "Forget pairing", "Back"};
-  for (int i = 0; i < App::kSettingsItems; i++) {
-    int y = 170 + i * 50;
+void settings(const App& app, uint64_t nowMs, Canvas& c) {
+  text(c, 52, "Settings", 2, color::kAccent);
+  text(c, 82, app.paired() ? "Paired as " + app.deviceName() : std::string("Not paired"), 1, color::kText);
+  text(c, 98, hostOf(app.server()), 1, color::kDim);
+  int n = app.settingsRows();
+  int pitch = n > 3 ? 46 : 50;
+  for (int i = 0; i < n; i++) {
+    int y = (n > 3 ? 134 : 146) + i * pitch;
     bool focus = app.settingsFocus() == i;
-    if (focus) c.fillPill(kCx, y, 260, 40, i == 1 ? color::kBad : color::kSeatSelected);
-    c.drawText(kCx, y, items[i], 2, focus ? color::kText : color::kDim);
+    uint16_t col = focus ? color::kText : color::kDim;
+    SettingsRow row = app.settingsRow(i);
+    if (focus) c.fillPill(kCx, y, 260, 40, row == SettingsRow::Forget ? color::kBad : color::kSeatSelected);
+    switch (row) {
+      case SettingsRow::Wifi: c.drawText(kCx, y, "Wi-Fi & server", 2, col); break;
+      case SettingsRow::Forget: c.drawText(kCx, y, "Forget pairing", 2, col); break;
+      case SettingsRow::Back: c.drawText(kCx, y, "Back", 2, col); break;
+      case SettingsRow::LedBrightness: {
+        std::string v = app.ledBrightness() ? std::to_string(app.ledBrightness()) + "%" : "Off";
+        if (app.editingBrightness()) {
+          // Only the value stays lit: the knob now turns that.
+          c.fillPill(kCx, y, 254, 34, color::kBg);
+          c.fillPill(kCx + 90, y, 66, 32, color::kSeatSelected);
+          col = color::kDim;
+        }
+        c.drawText(kCx - 118, y, "LED brightness", 2, col, Align::Left);
+        c.drawText(kCx + 90, y, v, 2, focus ? color::kText : color::kDim);
+        break;
+      }
+    }
   }
+  if (app.editingBrightness() && app.message(nowMs).empty()) text(c, 308, "Turn: change  Tap: done", 1, color::kDim);
 }
 
 uint16_t resultColor(SeatResult r) {
@@ -263,10 +305,10 @@ void finished(const App& app, Canvas& c) {
     c.drawText(kCx + hw, y, resultWord(p.result), scale, resultColor(p.result), Align::Right);
   }
   bool rem = app.finishedFocusRematch();
-  c.fillPill(kCx - 62, 300, 110, 36, rem ? color::kSeat : color::kSeatSelected);
-  c.drawText(kCx - 62, 300, "Games", 2, color::kText);
-  c.fillPill(kCx + 62, 300, 110, 36, rem ? color::kSeatSelected : color::kSeat);
-  c.drawText(kCx + 62, 300, app.starting() ? "..." : "Rematch", 2, color::kText);
+  c.fillPill(kCx - 62, 288, 110, 36, rem ? color::kSeat : color::kSeatSelected);
+  c.drawText(kCx - 62, 288, "Games", 2, color::kText);
+  c.fillPill(kCx + 62, 288, 110, 36, rem ? color::kSeatSelected : color::kSeat);
+  c.drawText(kCx + 62, 288, app.starting() ? "..." : "Rematch", 2, color::kText);
 }
 
 }  // namespace
@@ -324,13 +366,14 @@ void renderGame(const DeviceGame& g, const int* lives, const int* pending, int s
 
 void renderApp(const App& app, uint64_t nowMs, Canvas& c) {
   c.fill(color::kBg);
+  bool counters = false;  // the life counters fill the screen: no room for anything else
   switch (app.screen()) {
     case Screen::WifiSetup: wifiSetup(app, c); break;
     case Screen::WifiConnecting: wifiConnecting(app, nowMs, c); break;
     case Screen::Pairing: pairing(app, nowMs, c); break;
     case Screen::Picker: picker(app, c); break;
-    case Screen::NewGame: newGame(app, c); break;
-    case Screen::Settings: settings(app, c); break;
+    case Screen::NewGame: newGame(app, nowMs, c); break;
+    case Screen::Settings: settings(app, nowMs, c); break;
     case Screen::Finished: finished(app, c); break;
     case Screen::Game: {
       const GameSync* s = app.openSync();
@@ -339,6 +382,7 @@ void renderApp(const App& app, uint64_t nowMs, Canvas& c) {
         break;
       }
       const DeviceGame& g = s->game();
+      counters = !g.players.empty();
       int lives[kMaxSeats] = {0}, pend[kMaxSeats] = {0};
       for (size_t i = 0; i < g.players.size() && i < (size_t)kMaxSeats; i++) {
         lives[i] = s->displayLife(i);
@@ -352,7 +396,8 @@ void renderApp(const App& app, uint64_t nowMs, Canvas& c) {
       break;
     }
   }
-  battery(app, c);
+  if (counters) gameBattery(app, c);
+  else footer(app, c);
   statusRing(app, nowMs, c);
   toast(app, nowMs, c, app.screen() == Screen::Game ? 52 : 318);
 }
