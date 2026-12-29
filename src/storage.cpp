@@ -22,6 +22,7 @@ void NvsStorage::load(StoredSettings& s, std::string& apPassword) {
   s.deviceId = p.getLong64("did", 0);
   s.deviceName = getStr(p, "dname");
   apPassword = getStr(p, "appass");
+  s.ledBrightness = p.getInt("ledpct", s.ledBrightness);
   p.end();
 }
 
@@ -50,6 +51,13 @@ void NvsStorage::clearCredential() {
   p.remove("tokserver");
   p.remove("did");
   p.remove("dname");
+  p.end();
+}
+
+void NvsStorage::saveLedBrightness(int percent) {
+  Preferences p;
+  if (!p.begin(kNs, false)) return;
+  p.putInt("ledpct", percent);
   p.end();
 }
 

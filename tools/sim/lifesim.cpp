@@ -50,7 +50,7 @@ const char* kUsage = R"(lifesim - the TCGLense life-counter firmware core on the
 
 Options:
   --server URL        http:// base URL of a TCGLense API (or tools/mock_server.py)
-  --state-file F      where the device token is kept (default .lifesim.json, mode 0600)
+  --state-file F      where the token and settings are kept (default .lifesim.json, mode 0600)
   --script S          commands separated by ';' or newlines
   --script-file F     commands from a file
   --stdin             commands from stdin, one per line; prints "DONE <cmd>" after each
@@ -105,24 +105,44 @@ class FileStorage : public Storage {
  public:
   explicit FileStorage(std::string path) : path_(std::move(path)) {}
   void load(StoredSettings& s) {
-    std::ifstream f(path_);
-    if (!f) return;
-    std::stringstream ss;
-    ss << f.rdbuf();
-    JsonDocument doc;
-    if (deserializeJson(doc, ss.str())) return;
+    JsonDocument doc = read();
     s.token = doc["token"] | "";
     s.tokenServer = doc["token_server"] | "";
     s.deviceId = doc["device_id"] | 0LL;
     s.deviceName = doc["name"] | "";
+    s.ledBrightness = doc["led_brightness"] | s.ledBrightness;
   }
   void saveCredential(const std::string& token, const std::string& server, long long id,
                       const std::string& name) override {
-    JsonDocument doc;
+    JsonDocument doc = read();
     doc["token"] = token;
     doc["token_server"] = server;
     doc["device_id"] = id;
     doc["name"] = name;
+    write(doc);
+  }
+  void clearCredential() override {
+    JsonDocument doc = read();
+    for (const char* k : {"token", "token_server", "device_id", "name"}) doc.remove(k);
+    if (doc.size() == 0) unlink(path_.c_str());
+    else write(doc);
+  }
+  void saveLedBrightness(int percent) override {
+    JsonDocument doc = read();
+    doc["led_brightness"] = percent;
+    write(doc);
+  }
+
+ private:
+  JsonDocument read() const {
+    JsonDocument doc;
+    std::ifstream f(path_);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    if (deserializeJson(doc, ss.str())) doc.clear();
+    return doc;
+  }
+  void write(const JsonDocument& doc) const {
     std::string out;
     serializeJson(doc, out);
     std::string tmp = path_ + ".tmp";
@@ -133,9 +153,6 @@ class FileStorage : public Storage {
     chmod(tmp.c_str(), 0600);
     rename(tmp.c_str(), path_.c_str());
   }
-  void clearCredential() override { unlink(path_.c_str()); }
-
- private:
   std::string path_;
 };
 
@@ -220,6 +237,7 @@ class Sim {
     AppConfig cfg;
     cfg.model = "lifesim";
     cfg.firmware = TCGD_FIRMWARE_VERSION;
+    cfg.ledRing = true;
     app_.reset(new App(cfg, storage_, rng_, [this](const std::string& s) { onLog(s); }));
     StoredSettings st;
     storage_.load(st);
@@ -465,7 +483,7 @@ class Sim {
       s += " game=" + std::to_string(g->gameId()) + " version=" + g->game().version + " lives=" + lives +
            " pending=" + pend + " selected=" + std::to_string(app_->selectedSeatIndex());
     }
-    s += " unsent=" + std::to_string(app_->unsentChanges());
+    s += " unsent=" + std::to_string(app_->unsentChanges()) + " led=" + std::to_string(app_->ledBrightness());
     printf("%s\n", s.c_str());
     fflush(stdout);
   }

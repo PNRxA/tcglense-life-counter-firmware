@@ -48,41 +48,95 @@ LedColor ledColor(uint16_t c, int levelSum) {
   return o;
 }
 
+int RingLogic::lightUps(uint64_t nowMs) const {
+  int n = 0;
+  for (int i = 0; i < litCount_; i++) n += nowMs - lit_[i] <= 1000;
+  return n;
+}
+
+void RingLogic::lightUp(uint64_t nowMs) {
+  if (litCount_ == kMaxLightUps) {
+    for (int i = 1; i < kMaxLightUps; i++) lit_[i - 1] = lit_[i];
+    litCount_--;
+  }
+  lit_[litCount_++] = nowMs;
+}
+
+void RingLogic::step(uint64_t nowMs) {
+  switch (phase_) {
+    case Phase::Idle:
+      break;
+    case Phase::GapIn:
+      if (nowMs - phaseAt_ < kGapMs || lightUps(nowMs) >= kMaxLightUps) break;
+      phase_ = Phase::Color;
+      phaseAt_ = nowMs;
+      shown_ = want_;
+      lightUp(nowMs);
+      break;
+    case Phase::Color:
+      if (shown_ != want_) {  // the other direction: at once, if that isn't too many
+        if (lightUps(nowMs) >= kMaxLightUps) break;
+        shown_ = want_;
+        phaseAt_ = nowMs;
+        lightUp(nowMs);
+      }
+      // Going back to the seat lights up too. Do it only when that leaves room
+      // for the next change to show at once.
+      if (nowMs - changeAt_ >= kHoldMs && nowMs - phaseAt_ >= kHoldMs &&
+          lightUps(nowMs + kGapMs) <= kMaxLightUps - 2) {
+        phase_ = Phase::GapOut;
+        phaseAt_ = nowMs;
+      }
+      break;
+    case Phase::GapOut:
+      if (nowMs - phaseAt_ < kGapMs) break;
+      phase_ = Phase::Idle;
+      lightUp(nowMs);
+      break;
+  }
+}
+
 void RingLogic::update(const RingInput& in, uint64_t nowMs, LedColor* out, int n) {
   for (int i = 0; i < n; i++) out[i] = LedColor();
 
-  if (in.inGame) {
-    bool same = tracking_ && gameId_ == in.gameId && seatId_ == in.seatId;
-    if (!same) {
-      pulse_ = 0;  // another seat: its colour is the feedback
-    } else if (in.life != life_) {
-      pulse_ = in.life > life_ ? 1 : -1;
-      pulseAt_ = nowMs;
+  bool visible = in.allowed && in.power != ScreenPower::Off;
+  bool same = in.inGame && tracking_ && gameId_ == in.gameId && seatId_ == in.seatId;
+  if (!same || !visible) {
+    // Another seat: its colour is the feedback. In the dark: nothing to catch
+    // up on later.
+    if (phase_ != Phase::Idle && visible) lightUp(nowMs);
+    phase_ = Phase::Idle;
+  } else if (in.life != life_) {
+    want_ = in.life > life_ ? 1 : -1;
+    changeAt_ = nowMs;
+    if (phase_ == Phase::Idle) {
+      phase_ = Phase::GapIn;
+      phaseAt_ = nowMs;
+    } else if (phase_ == Phase::GapOut) {
+      phase_ = Phase::GapIn;  // already dark: the colour comes back after this gap
     }
-    gameId_ = in.gameId;
-    seatId_ = in.seatId;
-    life_ = in.life;
-  } else {
-    pulse_ = 0;
   }
   tracking_ = in.inGame;
+  gameId_ = in.gameId;
+  seatId_ = in.seatId;
+  life_ = in.life;
+  if (!visible) return;
 
-  if (!in.allowed || in.power == ScreenPower::Off) return;
-
-  int base = in.power == ScreenPower::Dim ? kLedDim : kLedSteady;
-  int seatLevel = base;
-  if (pulse_ != 0) {
-    uint64_t age = nowMs - pulseAt_;
-    if (age >= kPulseMs) {
-      pulse_ = 0;
-    } else {
-      int target = pulse_ < 0 ? 0 : in.power == ScreenPower::Dim ? kLedSteady : kLedPulse;
-      seatLevel = target + (base - target) * (int)age / (int)kPulseMs;
-    }
+  step(nowMs);
+  int level = ledLevel(in.brightness);
+  if (phase_ != Phase::Idle) {
+    LedColor c;
+    if (phase_ == Phase::Color) c = ledColor(shown_ > 0 ? rgb565(0, 255, 0) : rgb565(255, 0, 0), level);
+    for (int i = 0; i < n; i++) out[i] = c;
+    return;
+  }
+  if (in.preview) {
+    for (int i = 0; i < n; i++) out[i] = ledColor(in.previewColor, level);
+    return;
   }
   bool status = in.offline || in.retrying;
-  LedColor seat = in.inGame ? ledColor(in.seatColor, seatLevel) : LedColor();
-  LedColor warn = ledColor(in.offline ? rgb565(255, 0, 0) : rgb565(255, 150, 0), base);
+  LedColor seat = in.inGame ? ledColor(in.seatColor, level) : LedColor();
+  LedColor warn = ledColor(in.offline ? rgb565(255, 0, 0) : rgb565(255, 150, 0), level);
   for (int i = 0; i < n; i++) out[i] = status && i % 2 == 0 ? warn : seat;
 }
 

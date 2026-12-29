@@ -21,6 +21,7 @@ rmt_data_t g_symbols[kMaxRingLeds * 24];
 }  // namespace
 
 int LedRing::count() const { return kLeds; }
+bool LedRing::enabled() const { return TCGD_LED_RING && ready_; }
 
 bool LedRing::begin() {
   if (kLeds == 0) return false;
@@ -35,7 +36,7 @@ bool LedRing::begin() {
 }
 
 void LedRing::show(const LedColor* px, uint64_t nowMs) {
-  if (!TCGD_LED_RING || !ready_) return;
+  if (!enabled()) return;
   bool changed = false;
   for (int i = 0; i < kLeds; i++) changed |= !(px[i] == last_[i]);
   if (!changed && nowMs - sentMs_ < 2000) return;

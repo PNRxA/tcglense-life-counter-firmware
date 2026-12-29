@@ -1,8 +1,13 @@
 // Host tests: when the motor clicks and what the LED ring shows.
 #include <unity.h>
 
+#include <cstdlib>
+#include <string>
+#include <vector>
+
 #include "canvas.h"
 #include "feedback.h"
+#include "screens.h"
 
 using namespace tcgd;
 
@@ -92,17 +97,37 @@ void test_haptic_stays_off() {
 
 void test_led_color_limits() {
   for (int c = 0; c < 65536; c += 7)
-    for (int level : {kLedDim, kLedSteady, kLedPulse}) {
+    for (int level : {ledLevel(5), ledLevel(kLedBrightnessDefault), kLedFull}) {
       LedColor l = ledColor((uint16_t)c, level);
       TEST_ASSERT_TRUE(sum(l) <= level);
       if (c) TEST_ASSERT_TRUE(sum(l) >= level - 2);
     }
-  LedColor blue = ledColor(rgb565(18, 110, 150), kLedSteady);
-  TEST_ASSERT_TRUE(blue.b > blue.g && blue.g > blue.r);
-  TEST_ASSERT_EQUAL(0, sum(ledColor(0, kLedPulse)));
+  TEST_ASSERT_EQUAL(0, sum(ledColor(0, kLedFull)));
+  TEST_ASSERT_EQUAL(0, ledLevel(0));
+  TEST_ASSERT_EQUAL(12, ledLevel(5));
+  TEST_ASSERT_EQUAL(63, ledLevel(kLedBrightnessDefault));
+  TEST_ASSERT_EQUAL(255, ledLevel(100));
+  TEST_ASSERT_EQUAL(0, ledLevel(-5));
+  TEST_ASSERT_EQUAL(255, ledLevel(900));
+  // A pure colour at 100 % is that channel at full duty.
+  TEST_ASSERT_TRUE(ledColor(rgb565(255, 0, 0), kLedFull) == (LedColor{255, 0, 0}));
   // The documented worst case for the Guition board's 13 LEDs.
-  TEST_ASSERT_TRUE(ringMilliamps(13, kLedPulse) <= 80);
-  TEST_ASSERT_TRUE(ringMilliamps(13, kLedSteady) <= 40);
+  TEST_ASSERT_EQUAL(273, ringMilliamps(13, kLedFull));
+  TEST_ASSERT_EQUAL(78, ringMilliamps(13, ledLevel(kLedBrightnessDefault)));
+}
+
+void test_led_seat_colors_distinct() {
+  // At full scale, by default and at the lowest setting no two seats look the same.
+  for (int percent : {5, 25, 100}) {
+    int level = ledLevel(percent), least = 1000;
+    for (int a = 0; a < kMaxSeats; a++)
+      for (int b = 0; b < a; b++) {
+        LedColor p = ledColor(seatColors(a).selected, level), q = ledColor(seatColors(b).selected, level);
+        int d = abs(p.r - q.r) + abs(p.g - q.g) + abs(p.b - q.b);
+        if (d < least) least = d;
+      }
+    TEST_ASSERT_TRUE_MESSAGE(least * 100 >= level * 14, std::to_string(least).c_str());
+  }
 }
 
 namespace {
@@ -120,65 +145,184 @@ struct Ring {
   }
   void at(uint64_t t) {
     logic.update(in, t, px, 13);
-    for (const LedColor& p : px) TEST_ASSERT_TRUE(sum(p) <= kLedPulse);
+    for (const LedColor& p : px) TEST_ASSERT_TRUE(sum(p) <= ledLevel(in.brightness));
   }
+  bool all(const LedColor& c) const {
+    for (const LedColor& p : px)
+      if (!(p == c)) return false;
+    return true;
+  }
+  LedColor seat() const { return ledColor(in.seatColor, ledLevel(in.brightness)); }
 };
+const LedColor kRed{255, 0, 0}, kGreen{0, 255, 0}, kOff{};
 }  // namespace
 
-void test_ring_seat_and_pulse() {
+void test_ring_steady() {
   Ring r;
   r.at(0);
-  for (const LedColor& p : r.px) TEST_ASSERT_TRUE(p == ledColor(r.in.seatColor, kLedSteady));
-  r.in.life = 41;
-  r.at(1000);
-  TEST_ASSERT_EQUAL(kLedPulse, sum(r.px[0]));
-  r.at(1000 + RingLogic::kPulseMs / 2);
-  TEST_ASSERT_TRUE(sum(r.px[0]) > kLedSteady && sum(r.px[0]) < kLedPulse);
-  r.at(1000 + RingLogic::kPulseMs);
-  TEST_ASSERT_EQUAL(kLedSteady, sum(r.px[0]));
-  r.in.life = 38;
-  r.at(3000);
-  TEST_ASSERT_EQUAL(0, sum(r.px[0]));
-  r.at(3000 + RingLogic::kPulseMs);
-  TEST_ASSERT_EQUAL(kLedSteady, sum(r.px[0]));
-  // Selecting another seat with another total changes the colour, no pulse.
-  r.in.seatId = 102;
-  r.in.life = 12;
-  r.in.seatColor = rgb565(0, 255, 0);
-  r.at(5000);
-  TEST_ASSERT_TRUE(r.px[0] == ledColor(r.in.seatColor, kLedSteady));
+  TEST_ASSERT_TRUE(r.all({0, 0, 255}));
+  r.in.power = ScreenPower::Dim;  // the backlight dims, the ring doesn't
+  r.at(130000);
+  TEST_ASSERT_TRUE(r.all({0, 0, 255}));
+  r.in.brightness = 10;
+  r.at(130010);
+  TEST_ASSERT_TRUE(r.all({0, 0, 25}));
+  r.in.brightness = 0;
+  r.in.life = 39;
+  for (uint64_t t = 130020; t < 132000; t += 10) {
+    r.at(t);
+    TEST_ASSERT_TRUE(r.all(kOff));
+  }
+  // Off with the backlight and in the setup portal.
+  r.in.brightness = 100;
+  r.in.offline = true;
+  r.in.power = ScreenPower::Off;
+  r.at(140000);
+  TEST_ASSERT_TRUE(r.all(kOff));
+  r.in.life = 30;  // changed in the dark: no blink later
+  r.at(140010);
+  r.in.offline = false;
+  r.in.power = ScreenPower::On;
+  r.at(140020);
+  TEST_ASSERT_TRUE(r.all(r.seat()));
+  r.in.allowed = false;
+  r.at(140030);
+  TEST_ASSERT_TRUE(r.all(kOff));
 }
 
-void test_ring_status_and_off() {
+void test_ring_life_change() {
+  // Also on seats that are themselves the flash's colour.
+  for (uint16_t seat : {rgb565(0, 0, 255), rgb565(255, 0, 0), rgb565(0, 255, 0)})
+    for (int d : {-1, 5}) {
+      Ring r;
+      r.in.seatColor = seat;
+      r.in.brightness = 50;
+      LedColor want = ledColor(d < 0 ? rgb565(255, 0, 0) : rgb565(0, 255, 0), ledLevel(50));
+      r.at(0);
+      r.in.life += d;
+      int off = 0, on = 0, off2 = 0;
+      uint64_t t = 2000;
+      for (r.at(t); r.all(kOff) && t < 4000; r.at(t += 10)) off++;
+      for (; r.all(want) && t < 4000; r.at(t += 10)) on++;
+      for (; r.all(kOff) && t < 4000; r.at(t += 10)) off2++;
+      TEST_ASSERT_EQUAL(10, off);
+      TEST_ASSERT_EQUAL(40, on);
+      TEST_ASSERT_EQUAL(10, off2);
+      for (; t < 4000; r.at(t += 10)) TEST_ASSERT_TRUE(r.all(r.seat()));
+    }
+}
+
+void test_ring_direction_change_is_immediate() {
+  Ring r;
+  r.at(0);
+  r.in.life = 39;
+  r.at(1000);
+  r.at(1100);
+  TEST_ASSERT_TRUE(r.all(kRed));
+  r.in.life = 41;
+  r.at(1150);
+  TEST_ASSERT_TRUE(r.all(kGreen));
+  // Reversed while still dark: only the latest direction shows.
+  Ring q;
+  q.at(0);
+  q.in.life = 39;
+  q.at(1000);
+  q.in.life = 41;
+  q.at(1050);
+  q.at(1100);
+  TEST_ASSERT_TRUE(q.all(kGreen));
+}
+
+void test_ring_other_seat_does_not_flash() {
+  Ring r;
+  r.at(0);
+  r.in.seatId = 102;
+  r.in.life = 12;
+  r.in.seatColor = rgb565(0, 255, 255);
+  r.at(1000);
+  TEST_ASSERT_TRUE(r.all(r.seat()));
+  r.in.life = 11;
+  r.at(2000);
+  r.at(2100);
+  TEST_ASSERT_TRUE(r.all(kRed));
+  r.in.seatId = 101;  // selecting a seat ends the flash
+  r.in.life = 40;
+  r.at(2200);
+  TEST_ASSERT_TRUE(r.all(r.seat()));
+}
+
+void test_ring_never_strobes() {
+  // Change the total every `gap` ms, one way or back and forth: at most three
+  // new colours light up in any second. One way, a quick spin holds its colour
+  // and the ring is never dark for longer than the two gaps.
+  for (int gap : {10, 50, 130, 210, 420, 510, 610, 700, 800, 1100})
+    for (int mode = 0; mode < 3; mode++) {
+      Ring r;
+      r.at(0);
+      LedColor prev = r.px[0];
+      std::vector<uint64_t> lit;
+      int changes = 0, dark = 0;
+      for (uint64_t t = 10; t < 20000; t += 10) {
+        if (t % gap == 0) {
+          int up = mode == 0 ? 1 : mode == 1 ? (changes % 2 ? 1 : -1) : (changes / 3 % 2 ? 1 : -1);
+          r.in.life += up;
+          changes++;
+        }
+        r.at(t);
+        if (!(r.px[0] == prev) && sum(r.px[0]) > 0) lit.push_back(t);
+        dark = sum(r.px[0]) ? 0 : dark + 10;
+        if (mode == 0) TEST_ASSERT_TRUE_MESSAGE(dark <= 2 * (int)RingLogic::kGapMs, std::to_string(gap).c_str());
+        prev = r.px[0];
+      }
+      std::string m = "gap " + std::to_string(gap) + " mode " + std::to_string(mode);
+      TEST_ASSERT_TRUE_MESSAGE(!lit.empty(), m.c_str());
+      for (size_t i = 3; i < lit.size(); i++) TEST_ASSERT_TRUE_MESSAGE(lit[i] - lit[i - 3] > 1000, m.c_str());
+      if (mode == 0 && gap < 400) TEST_ASSERT_EQUAL_MESSAGE(1, lit.size(), m.c_str());
+    }
+}
+
+void test_ring_warnings() {
   Ring r;
   r.in.retrying = true;
   r.at(0);
   TEST_ASSERT_TRUE(r.px[0].r > r.px[0].g && r.px[0].g > 0 && r.px[0].b == 0);  // amber
-  TEST_ASSERT_TRUE(r.px[1] == ledColor(r.in.seatColor, kLedSteady));           // the seat stays visible
+  TEST_ASSERT_TRUE(r.px[1] == r.seat());                                       // the seat stays visible
   r.in.offline = true;
   r.at(10);
-  TEST_ASSERT_TRUE(r.px[0].r > 0 && r.px[0].g == 0 && r.px[0].b == 0);  // red wins
+  TEST_ASSERT_TRUE(r.px[0] == kRed);  // red wins
+  TEST_ASSERT_TRUE(r.px[1] == r.seat());
+  // A life change takes the whole ring, then the warning is back.
+  r.in.life = 41;
+  r.at(1000);
+  TEST_ASSERT_TRUE(r.all(kOff));
+  r.at(1100);
+  TEST_ASSERT_TRUE(r.all(kGreen));
+  r.at(1500);
+  r.at(1600);
+  TEST_ASSERT_TRUE(r.px[0] == kRed);
+  TEST_ASSERT_TRUE(r.px[1] == r.seat());
   // Other screens: only the status.
   r.in.inGame = false;
-  r.at(20);
-  TEST_ASSERT_TRUE(sum(r.px[0]) > 0);
+  r.at(3000);
+  TEST_ASSERT_TRUE(r.px[0] == kRed);
   TEST_ASSERT_EQUAL(0, sum(r.px[1]));
   r.in.offline = r.in.retrying = false;
-  r.at(30);
-  for (const LedColor& p : r.px) TEST_ASSERT_EQUAL(0, sum(p));
-  // Dimmed with the backlight, off with it, off in the setup portal.
-  r.in.inGame = true;
-  r.in.power = ScreenPower::Dim;
-  r.at(40);
-  TEST_ASSERT_EQUAL(kLedDim, sum(r.px[0]));
+  r.at(3010);
+  TEST_ASSERT_TRUE(r.all(kOff));
+}
+
+void test_ring_preview() {
+  Ring r;
+  r.in.inGame = false;
   r.in.offline = true;
-  r.in.power = ScreenPower::Off;
-  r.at(50);
-  for (const LedColor& p : r.px) TEST_ASSERT_EQUAL(0, sum(p));
-  r.in.power = ScreenPower::On;
-  r.in.allowed = false;
-  r.at(60);
-  for (const LedColor& p : r.px) TEST_ASSERT_EQUAL(0, sum(p));
+  r.in.preview = true;
+  r.in.previewColor = rgb565(0, 0, 255);
+  r.in.brightness = 40;
+  r.at(0);
+  TEST_ASSERT_TRUE(r.all({0, 0, 102}));
+  r.in.allowed = false;  // not in the portal
+  r.at(10);
+  TEST_ASSERT_TRUE(r.all(kOff));
 }
 
 int main(int, char**) {
@@ -189,7 +333,13 @@ int main(int, char**) {
   RUN_TEST(test_haptic_game_over);
   RUN_TEST(test_haptic_stays_off);
   RUN_TEST(test_led_color_limits);
-  RUN_TEST(test_ring_seat_and_pulse);
-  RUN_TEST(test_ring_status_and_off);
+  RUN_TEST(test_led_seat_colors_distinct);
+  RUN_TEST(test_ring_steady);
+  RUN_TEST(test_ring_life_change);
+  RUN_TEST(test_ring_direction_change_is_immediate);
+  RUN_TEST(test_ring_other_seat_does_not_flash);
+  RUN_TEST(test_ring_never_strobes);
+  RUN_TEST(test_ring_warnings);
+  RUN_TEST(test_ring_preview);
   return UNITY_END();
 }
