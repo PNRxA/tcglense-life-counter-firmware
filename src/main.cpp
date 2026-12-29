@@ -17,6 +17,7 @@
 #include <esp_system.h>
 #include <esp_task_wdt.h>
 #include <esp_timer.h>
+#include <mbedtls/aes.h>
 
 #include <mutex>
 
@@ -293,6 +294,21 @@ void setup() {
   g_app->setPortalInfo(g_apSsid, g_apPassword, "192.168.4.1");
   log_i("setup hotspot %s / %s; server %s; %s", g_apSsid.c_str(), g_apPassword.c_str(), s.server.c_str(),
         g_app->paired() ? "paired" : "unpaired");
+
+  // ESP-IDF 5.5's esp_aes_init() allocates the AES DMA interrupt lazily
+  // without a lock: it checks op_complete_sem == NULL, calls esp_intr_alloc()
+  // for an exclusive interrupt, and only sets op_complete_sem afterwards.
+  // Spawning net-main and net-poll together (each constructing a
+  // WiFiClientSecure -> mbedtls_ctr_drbg_init() -> esp_aes_init()), or racing
+  // with Wi-Fi WPA2, lets two tasks enter esp_aes_intr_alloc() at once; the
+  // second gets ESP_ERR_NOT_FOUND ("No free interrupt inputs for AES
+  // interrupt") and calls abort(). Initialise AES once here before Wi-Fi or
+  // the network tasks start.
+  {
+    mbedtls_aes_context aes;
+    mbedtls_aes_init(&aes);
+    mbedtls_aes_free(&aes);
+  }
 
   g_wifi.begin(g_apSsid, g_apPassword, s.server);
 
