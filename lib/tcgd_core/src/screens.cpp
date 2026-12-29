@@ -75,10 +75,11 @@ void wifiSetup(const App& app, Canvas& c) {
   if (!app.serverError().empty()) {
     text(c, 272, "Server not changed:", 1, color::kWarn);
     text(c, 288, app.serverError(), 1, color::kWarn);
-    return;
+  } else {
+    text(c, 272, "Pick your Wi-Fi, check the", 1, color::kDim);
+    text(c, 288, "TCGLense server URL, save.", 1, color::kDim);
   }
-  text(c, 272, "Pick your Wi-Fi, check the", 1, color::kDim);
-  text(c, 288, "TCGLense server URL, save.", 1, color::kDim);
+  if (!app.config().firmware.empty()) text(c, 336, "v" + app.config().firmware, 1, color::kDim);
 }
 
 void wifiConnecting(const App& app, uint64_t nowMs, Canvas& c) {
