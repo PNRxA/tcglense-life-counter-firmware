@@ -56,6 +56,16 @@ void test_haptic_spin_is_coalesced() {
   TEST_ASSERT_TRUE(tail <= 1);
 }
 
+void test_haptic_detent_in_gap_is_late_not_lost() {
+  HapticLogic h;
+  h.onKnob(true);
+  EXPECT_EFFECT(Detent, h.update(true, kOn, Screen::Game, 1000));
+  h.onKnob(true);
+  EXPECT_EFFECT(None, h.update(true, kOn, Screen::Game, 1020));
+  EXPECT_EFFECT(Detent, h.update(true, kOn, Screen::Game, 1045));
+  EXPECT_EFFECT(None, h.update(true, kOn, Screen::Game, 1200));
+}
+
 void test_haptic_game_over() {
   HapticLogic h;
   // Not when the device starts on that screen, only when a game ends.
@@ -175,6 +185,7 @@ int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_haptic_effects);
   RUN_TEST(test_haptic_spin_is_coalesced);
+  RUN_TEST(test_haptic_detent_in_gap_is_late_not_lost);
   RUN_TEST(test_haptic_game_over);
   RUN_TEST(test_haptic_stays_off);
   RUN_TEST(test_led_color_limits);

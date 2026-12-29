@@ -58,7 +58,10 @@ void WifiSetup::begin(const std::string& apSsid, const std::string& apPassword, 
   });
   // Wi-Fi chosen in the portal: join it at full power (WiFiManager connects
   // ~2 s after this callback, still inside wm_.process()).
-  wm_.setPreSaveConfigCallback([this]() { setPortalPower(false); });
+  wm_.setPreSaveConfigCallback([this]() {
+    joinTried_ = true;
+    setPortalPower(false);
+  });
   wm_.setSaveParamsCallback([this]() { serverSubmitted_ = true; });
 
   if (!wm_.getWiFiIsSaved()) {
@@ -81,7 +84,17 @@ bool WifiSetup::process() {
     wm_.process();
     // The call that handles the form also joins the chosen Wi-Fi (and waits up
     // to setConnectTimeout()). Not connected: the hotspot stays up, quiet again.
-    if (WiFi.status() != WL_CONNECTED && wm_.getConfigPortalActive()) setPortalPower(true);
+    if (WiFi.status() != WL_CONNECTED && wm_.getConfigPortalActive()) {
+      setPortalPower(true);
+      if (joinTried_ && wm_.getWiFiIsSaved()) {
+        // Treat it as a failing saved network from here: background retries
+        // are at low power now, so after WIFI_PORTAL_TIMEOUT_S close the
+        // portal and try again at full power.
+        portalForFailingWifi_ = true;
+        portalSince_ = millis();
+      }
+    }
+    joinTried_ = false;
     if (portalForFailingWifi_ && WiFi.status() != WL_CONNECTED &&
         millis() - portalSince_ > (uint32_t)WIFI_PORTAL_TIMEOUT_S * 1000UL) {
       // Nobody came; go back to trying the saved network.

@@ -35,6 +35,7 @@ class WifiSetup {
   bool portalOpened_ = false;
   bool serverSubmitted_ = false;
   bool portalForFailingWifi_ = false;
+  bool joinTried_ = false;  // a Wi-Fi was submitted in the portal and is being joined
   uint32_t portalSince_ = 0;
   uint32_t disconnectedSince_ = 0;
   bool wasConnected_ = false;
