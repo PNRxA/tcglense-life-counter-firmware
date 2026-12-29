@@ -472,6 +472,25 @@ void test_revision_moves_only_when_a_detent_does_something() {
   TEST_ASSERT_FALSE(moved(1));
 }
 
+void test_battery_bumps_revision_only_when_visible() {
+  Rig r;
+  auto moved = [&](PowerSource source, int percent) {
+    BatteryStatus s;
+    s.source = source;
+    s.percent = percent;
+    uint32_t before = r.app.revision();
+    r.app.setBattery(s);
+    return r.app.revision() != before;
+  };
+  TEST_ASSERT_FALSE(moved(PowerSource::Unknown, 0));  // as it starts
+  TEST_ASSERT_TRUE(moved(PowerSource::Battery, 80));
+  TEST_ASSERT_FALSE(moved(PowerSource::Battery, 80));
+  TEST_ASSERT_TRUE(moved(PowerSource::Battery, 75));
+  TEST_ASSERT_TRUE(moved(PowerSource::External, 0));
+  TEST_ASSERT_FALSE(moved(PowerSource::External, 40));  // no level is shown
+  TEST_ASSERT_TRUE(moved(PowerSource::Unknown, 0));
+}
+
 void test_new_game_form_and_start_not_resent() {
   Rig r;
   r.expect(Channel::Main, "GET", "/games?limit=12");
@@ -577,6 +596,7 @@ int main(int, char**) {
   RUN_TEST(test_answer_from_old_credential_is_ignored);
   RUN_TEST(test_offline_buffers_and_replays);
   RUN_TEST(test_revision_moves_only_when_a_detent_does_something);
+  RUN_TEST(test_battery_bumps_revision_only_when_visible);
   RUN_TEST(test_new_game_form_and_start_not_resent);
   RUN_TEST(test_start_429_is_retried);
   RUN_TEST(test_back_keeps_draining_and_settings);

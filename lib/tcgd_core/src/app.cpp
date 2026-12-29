@@ -175,6 +175,12 @@ void App::setPortalInfo(const std::string& ssid, const std::string& password, co
   touch();
 }
 
+void App::setBattery(const BatteryStatus& s) {
+  if (s == battery_) return;
+  battery_ = s;
+  touch();
+}
+
 void App::setPortalClosable(bool closable) {
   if (closable == portalClosable_) return;
   portalClosable_ = closable;

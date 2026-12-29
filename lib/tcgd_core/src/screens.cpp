@@ -53,6 +53,47 @@ void statusRing(const App& app, uint64_t nowMs, Canvas& c) {
   }
 }
 
+// A battery filled to its level with the percentage, or on external power a
+// solid one with a bolt and "USB": the voltage isn't the cell's then.
+void battery(const App& app, Canvas& c) {
+  const BatteryStatus& b = app.battery();
+  if (b.source == PowerSource::Unknown) return;
+  bool usb = b.source == PowerSource::External;
+  std::string label = usb ? std::string("USB") : std::to_string(b.percent) + "%";
+  constexpr int kBodyW = 20, kBodyH = 10, kNub = 2, kGap = 4;
+  int w = kBodyW + kNub + kGap + textWidth(label.size(), 1);
+  // A spot nothing else uses: the bottom, under the toast. In a game the centre
+  // disc, above the seat's name; with 1-2 seats there is none, so it goes under
+  // the name / on the line between the halves, on a dark pill of its own.
+  int y = 343;
+  uint16_t ground = color::kBg;
+  const GameSync* s = app.screen() == Screen::Game ? app.openSync() : nullptr;
+  if (s && s->hasGame()) {
+    size_t n = s->game().players.size();
+    y = n >= 3 ? 131 : n == 2 ? kCy : 290;
+    ground = color::kCenter;
+    if (n <= 2) c.fillPill(kCx, y, w + 16, 18, ground);
+  }
+  int x = kCx - w / 2, top = y - kBodyH / 2;
+  uint16_t line = color::kSeatName, fill = color::kOk;
+  if (usb) line = fill = color::kAccent;
+  else if (b.percent <= kBatteryCritical) line = fill = color::kBad;
+  else if (b.percent <= kBatteryLow) line = fill = color::kWarn;
+  c.fillRect(x, top, kBodyW, kBodyH, line);
+  c.fillRect(x + kBodyW, y - 2, kNub, 4, line);
+  if (usb) {
+    static const uint8_t kBolt[8] = {0x04, 0x0C, 0x18, 0x3E, 0x1F, 0x06, 0x0C, 0x08};  // 6 wide
+    for (int r = 0; r < 8; r++)
+      for (int i = 0; i < 6; i++)
+        if (kBolt[r] >> (5 - i) & 1) c.setPixel(x + 7 + i, top + 1 + r, ground);
+  } else {
+    c.fillRect(x + 1, top + 1, kBodyW - 2, kBodyH - 2, ground);
+    constexpr int kFull = kBodyW - 4;
+    c.fillRect(x + 2, top + 2, (b.percent * kFull + 99) / 100, kBodyH - 4, fill);
+  }
+  c.drawText(x + kBodyW + kNub + kGap, y, label, 1, line, Align::Left);
+}
+
 void toast(const App& app, uint64_t nowMs, Canvas& c, int y = 318) {
   const std::string& m = app.message(nowMs);
   if (m.empty()) return;
@@ -65,6 +106,7 @@ void toast(const App& app, uint64_t nowMs, Canvas& c, int y = 318) {
 void wifiSetup(const App& app, Canvas& c) {
   if (app.portalClosable()) text(c, 44, "Hold: back", 1, color::kDim);
   text(c, 70, "Wi-Fi setup", 2, color::kAccent);
+  if (!app.config().firmware.empty()) text(c, 89, "v" + app.config().firmware, 1, color::kDim);
   text(c, 110, "Join this Wi-Fi:", 1, color::kDim);
   text(c, 135, app.portalSsid().empty() ? std::string("(starting...)") : app.portalSsid(), 2, color::kText);
   text(c, 168, "Password:", 1, color::kDim);
@@ -79,7 +121,6 @@ void wifiSetup(const App& app, Canvas& c) {
     text(c, 272, "Pick your Wi-Fi, check the", 1, color::kDim);
     text(c, 288, "TCGLense server URL, save.", 1, color::kDim);
   }
-  if (!app.config().firmware.empty()) text(c, 336, "v" + app.config().firmware, 1, color::kDim);
 }
 
 void wifiConnecting(const App& app, uint64_t nowMs, Canvas& c) {
@@ -311,6 +352,7 @@ void renderApp(const App& app, uint64_t nowMs, Canvas& c) {
       break;
     }
   }
+  battery(app, c);
   statusRing(app, nowMs, c);
   toast(app, nowMs, c, app.screen() == Screen::Game ? 52 : 318);
 }

@@ -71,6 +71,14 @@ to be sent or the server is being retried (`RETRYING`), red = offline
 after 2 minutes without input and turns off after 10; the first touch or
 detent only wakes it.
 
+**Battery.** Every screen has a small battery with the charge left, in steps
+of 5 %: at the bottom, or in a game in the centre disc (with 1–2 seats on a dark
+pill). It turns amber at 20 % and red at 10 %. On external power it is a solid
+blue battery with a bolt and `USB` instead of a percentage. With no usable
+reading nothing is drawn, and neither is it on the Waveshare board (see
+[Hardware](#hardware)). The limits are under
+[Behaviour worth knowing](#behaviour-worth-knowing).
+
 **Feel and light.** Each detent that changes something clicks, a tap ticks
 lightly, going back double-clicks and a finished game buzzes. On the game
 screen the LED ring glows in the selected seat's colour, brightening for a
@@ -90,6 +98,17 @@ only.
 - **The setup page only answers on the hotspot**, never on your home network,
   and WiFiManager's firmware upload, erase and restart pages are blocked
   everywhere.
+- **The battery level is an estimate** from the voltage alone, through a typical
+  lithium-cell curve (`batteryPercent()` in `lib/tcgd_core/src/battery.cpp`;
+  3.84 V = 50 %). The curve is flat in the middle and a cell under load reads
+  low, so expect it to be 10 % or more off. It is read every 10 s and averaged
+  over about a minute.
+- **`USB` is inferred too:** the board can't sense USB power or charging, so
+  4.3 V and above, which a cell alone never reaches, counts as external power
+  (until it drops below 4.25 V). Plugging in or out shows within about 12 s. A
+  low cell that is charging can stay below 4.3 V: that looks like running on
+  battery, with a percentage that is too high. `USB` doesn't mean
+  fully charged, nor that a cell is connected.
 - **Changing Wi-Fi or server later:** Settings → *Wi-Fi & server* opens the
   hotspot while the current Wi-Fi stays connected; games pause meanwhile. It
   closes when a new Wi-Fi is joined, when the form is saved with the Wi-Fi
@@ -270,6 +289,7 @@ Nothing below was checked on a device by this project. Sources (tags used in
 - **ML** — [M0LTE/esp32-knob](https://github.com/M0LTE/esp32-knob) `docs/hardware.md`: checked against the manufacturer schematics, several items confirmed on hardware.
 - **XZ** — the vendor's xiaozhi `board-jc3636k718/config.h`.
 - **LM** — [kaspizzo/lamarzocco](https://github.com/kaspizzo/lamarzocco) `firmware/esp32/main/board_config.h`.
+- **LJ** — [leeyj/guition-jc3636k718-knob-firmware](https://github.com/leeyj/guition-jc3636k718-knob-firmware) `knob/knob.ino`: battery sense, measured on hardware.
 - **VR** — [albertzhang86/voltra-remote](https://github.com/albertzhang86/voltra-remote): an Arduino firmware (Arduino_GFX + arduino-esp32 3.3) with Guition and Waveshare ("Taiji") profiles.
 
 ### Guition JC3636K718C
@@ -283,7 +303,8 @@ Nothing below was checked on a device by this project. Sources (tags used in
 | Speaker amp enable | 46, driven LOW (off) | ML (schematic) | medium |
 | LED ring, WS2812 (GRB), on the battery rail | 0 (also the BOOT strap, read at reset only) | EH, ML (schematic), LM | high for pin and type; medium for the count (ML's schematic shows 12, EH and LM drive 13, so 13 are sent) |
 | Vibration, DRV2605L at I²C 0x5A + LRA motor | the touch bus (9 / 10); no enable pin | ML (hardware + schematic), LM | high for the chip, medium-high for the motor type |
-| Unused: I²S DAC 3/45/42, PDM mic 4/5, microSD, battery ADC 6 | | EH, ML | — |
+| Battery voltage, through a 10 k/10 k divider (×2) | 6 (ADC1, usable with Wi-Fi on) | EH, ML (pin), LJ (pin, divider; measured ~4.44 V with USB in, ~4.08 V on battery) | high for the pin, medium-high for the divider |
+| Unused: I²S DAC 3/45/42, PDM mic 4/5, microSD | | EH, ML | — |
 
 - **Knob:** not a quadrature encoder and no push switch. Each detent pulls one
   of two lines LOW for one pulse (~50–80 ms; a few ms when spun fast), the
@@ -292,6 +313,8 @@ Nothing below was checked on a device by this project. Sources (tags used in
   counts a pulse only after it has been stable for 1 ms, on press and release
   (`KnobDecoder` in `lib/tcgd_core/src/input.h`). `KNOB_INVERT` flips the
   sense.
+- **Battery:** no USB-present or charger-status pin, only the voltage. With USB in
+  GPIO6 sees the charger's output, not the cell.
 - **Display:** ST77916, RGB565, panel inverted (INVON in the table), colour
   order RGB, rotation 0, no offsets (ML hardware-confirmed; the vendor's
   xiaozhi config mirrors X/Y instead). The firmware sends the **vendor init
@@ -310,7 +333,9 @@ confidence at best**: LCD CS 14, SCK 13, D0–D3 15–18, RST 21, backlight 47;
 touch SDA 11, SCL 12, RST 10; knob 8 (clockwise) / 7; display rotation 2. The
 board has a second MCU (ESP32-U4WDH) that owns audio. One source treats its
 knob as **quadrature**; this firmware assumes the same two-pulse scheme as
-the Guition board (VR does too) — unverified. The Guition clone of the
+the Guition board (VR does too) — unverified. Its battery sense is GPIO1, but
+the sources disagree on the divider (×2 or ×3), so `PIN_BATTERY_ADC` is −1
+there: no battery indicator. The Guition clone of the
 Waveshare is the JC3636K**5**18, **not** the K718: don't mix the pin maps.
 
 ### Unverified — only real hardware can confirm
@@ -336,6 +361,9 @@ Waveshare is the JC3636K**5**18, **not** the K718: don't mix the pin maps.
   flashes), and the current (at most ~79 mA by calculation);
 - vibration: strength and crispness (the motor's rated voltage and resonant
   frequency are not documented);
+- battery indicator: the divider and ADC accuracy, the 4.3 V threshold for
+  external power, how far load (radio, backlight, LEDs) pulls the level down, how
+  well the curve fits the cell, and what the pin reads with no cell connected;
 - the captive portal on iOS/Android; Wi-Fi reconnect behaviour;
 - everything about the Waveshare board.
 
@@ -384,7 +412,7 @@ FINISHED game=43 results=loss,loss,loss,win
 
 `lifesim --help` lists the commands (`tap`, `long`, `back`, `knob N`,
 `seat I`, `turn I N`, `select ID|new`, `new-game P L F`, `rematch`,
-`wifi up|down`, `expect-life`, `expect-screen`, `render`, `ascii`, …).
+`wifi up|down`, `battery MV|off`, `expect-life`, `expect-screen`, `render`, `ascii`, …).
 
 ### Mock server
 
@@ -424,15 +452,15 @@ Exactly what ran, on 2026-12-29 (Linux host, PlatformIO 6.2.0; the live API run 
 
 | What | How | Result |
 |---|---|---|
-| Host unit tests | `pio test -e native` — 6 Unity suites over `lib/tcgd_core`: protocol + URLs + backoff, the per-seat sync engine, the App state machine (every status the contract names, both channels, offline, pairing), layout/hit-test for 1..12 seats + knob + gestures + renderer + seat colours, vibration + LED ring logic, when the setup hotspot opens and closes and which requests it answers | **76/76 pass** |
-| Firmware compiles | `pio run -e jc3636k718c -e ws-knob-18` on `platformio/espressif32@8.0.0` (arduino-esp32 3.3.12), GFX Library for Arduino 1.7.0, WiFiManager 2.0.17, ArduinoJson 7.2.1 | **both build**, no warnings in this repo's code. `jc3636k718c`: RAM 52,448 B (16.0 % of 320 KB), flash 1,472,634 B (22.5 % of the 6.25 MB app slot); `ws-knob-18`: the same RAM, flash 1,472,274 B. `-t merged` writes a 1.56 MB full image |
+| Host unit tests | `pio test -e native` — 7 Unity suites over `lib/tcgd_core`: protocol + URLs + backoff, the per-seat sync engine, the App state machine (every status the contract names, both channels, offline, pairing), layout/hit-test for 1..12 seats + knob + gestures + renderer + seat colours, vibration + LED ring logic, battery level + where its indicator is drawn, when the setup hotspot opens and closes and which requests it answers | **90/90 pass** |
+| Firmware compiles | `pio run -e jc3636k718c -e ws-knob-18` on `platformio/espressif32@8.0.0` (arduino-esp32 3.3.12), GFX Library for Arduino 1.7.0, WiFiManager 2.0.17, ArduinoJson 7.2.1 | **both build**, no warnings in this repo's code. `jc3636k718c`: RAM 52,792 B (16.1 % of 320 KB), flash 1,487,382 B (22.7 % of the 6.25 MB app slot); `ws-knob-18`: RAM 52,448 B, flash 1,475,046 B. `-t merged` writes a 1.58 MB full image |
 | Simulator vs mock server | `python3 -m unittest tools/test_tools.py` — 13 scenarios: pairing (incl. rate-limited and expired codes), start + coalesced write, long poll of an app-side change, a lost response retried byte for byte and answered `duplicate`, 503 backoff, finish (both the poll-first and the `409` path), delete, revoke → re-pair, token reuse + picking a listed game, offline replay composing with an app-side change, rendering | **13/13 pass** |
 | Simulator vs the real TCGLense API | `tools/live_e2e.py` against the API built from `PNRxA/tcglense` branch `feat/life-counter-device` at commit `86c2eed` (SQLite, `SEED_DUMMY_DATA=true`, `LIFE_DEVICES_ENABLED=true`, port 18080), signed in as the seeded account | **13/13 steps pass**: pair (code + QR URL, preview, approve, token), the app shows the device online, start a 4-seat Commander game, a −3 turn lands as one `adjust` event, a lost answer is resent with the same `change_id` and answered `duplicate: true` (applied once), an app-side change reaches the device through the long poll in ~0.04 s, device and app deltas compose after an offline spell, a finish seen by the poll drops the buffered change, a write meeting a finished game gets `409 game_finished` → dropped → re-read → results, rematch, delete → back to the list, a game started in the app is listed and opened, unpair → `401` → token wiped → new code |
 | Flash script | `python3 -m unittest tools/test_flash.py` — `scripts/flash.sh --dry-run` paths, checksums, port detection, image-kind checks, constants vs the real build's `flash_args.json` | **14/14 pass** (never run against a device) |
 | CI | `.github/workflows/build.yml` runs all of the above except the live API run | see the Actions tab |
 
 What none of that covers: **anything on the device.** The display, touch,
-knob, backlight, Wi-Fi portal, NVS and HTTPS code in `src/` has only been
+knob, backlight, battery ADC, Wi-Fi portal, NVS and HTTPS code in `src/` has only been
 compiled. The simulator speaks plain `http://`; the TLS path (CA bundle,
 `WiFiClientSecure`) has never made a handshake. The simulator drives the App
 with synthetic gestures, not a touch panel.
@@ -500,6 +528,16 @@ Do these in order with `pio device monitor` open (USB CDC, 115200).
     image to get back to it), then spin the knob fast with the ring lit: no
     restarts. After a restart caused by a sagging supply the screen says
     "Restarted: low voltage".
+18. **Battery indicator.** With USB in it shows `USB` and the log says
+    `battery rail … mV: external power` (at boot, on every change and every 5
+    minutes). That is the charger's output, so compare it with a multimeter on
+    the rail feeding the GPIO6 divider, not on the cell. Unplug: within about
+    12 s it shows a percentage (there is no log on battery); compare it with a
+    multimeter on the cell: about 4.1 V = 90 %, 3.84 V = 50 %, 3.69 V = 10 %. If
+    either is off, scale `BATTERY_DIVIDER` in `src/board_pins.h` by the true
+    voltage ÷ the one read. Plug in again: `USB` returns. Still a percentage
+    with USB in and the cell full: the charger's output is below `externalOnMv`
+    (`lib/tcgd_core/src/battery.h`).
 
 Please report what you find (and fix this README and `src/board_pins.h`) so
 the assumptions above become facts.
@@ -523,11 +561,12 @@ the assumptions above become facts.
 src/                 Arduino glue: board_pins.h (THE pin map), display (ST77916 QSPI),
                      touch (CST816), knob (esp_timer sampling), HTTPS transport,
                      NVS storage, WiFiManager portal, haptics (DRV2605L), leds
-                     (WS2812 ring), main (tasks + UI loop)
+                     (WS2812 ring), battery_adc (battery voltage), main (tasks + UI loop)
 lib/tcgd_core/       pure C++ (no Arduino): protocol, game_sync (coalescing,
                      change_id, retries), app (state machine), layout (1..12
                      seats + hit-test), input (knob, gestures), feedback (what the
-                     motor and LEDs do), canvas + screens (the renderer),
+                     motor and LEDs do), battery (voltage -> level or
+                     external power), canvas + screens (the renderer),
                      portal_policy + portal_guard (when the setup hotspot opens
                      and closes, which requests it answers), backoff, url, font
 lib/qrcodegen/       Project Nayuki's QR Code generator (C), vendored, MIT

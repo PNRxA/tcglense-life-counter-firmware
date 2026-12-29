@@ -51,8 +51,14 @@
 // Vibration: DRV2605L + LRA motor on the touch I2C bus (ML: answered on hardware).
 #define HAPTIC_I2C_ADDR 0x5A
 
+// Battery voltage: rail -> 10k/10k divider -> GPIO6 (ADC1, so it works with Wi-Fi
+// on). LJ measured ~4.44 V with USB in (the charger's output) and ~4.08 V on
+// battery. No USB-present or charger-status pin exists.
+#define PIN_BATTERY_ADC 6
+#define BATTERY_DIVIDER 2.0f   // rail / pin voltage: adjust if a multimeter disagrees
+
 // Present on the board, deliberately unused by this firmware: I2S DAC 3/45/42,
-// amp enable 46, PDM mic 4/5, microSD, battery ADC GPIO6.
+// amp enable 46, PDM mic 4/5, microSD.
 #define PIN_AMP_ENABLE 46      // driven LOW at boot: speaker amp off
 
 #elif defined(BOARD_WS_KNOB_18)
@@ -91,6 +97,10 @@
 // Vibration: the same chip on the touch bus (hardware explorer: tested, LRA).
 // No LED ring in any source; GPIO0 is the audio DAC's enable here, not LEDs.
 #define HAPTIC_I2C_ADDR 0x5A
+
+// Battery sense is GPIO1 in the sources, but they disagree on the divider (x2 or
+// x3), and a wrong level is worse than none: -1 = no indicator.
+#define PIN_BATTERY_ADC -1
 
 #define PIN_AMP_ENABLE -1      // audio belongs to the second MCU (ESP32-U4WDH) on this board
 

@@ -38,5 +38,14 @@
 #ifndef BROWNOUT_NOTICE_MS
 #define BROWNOUT_NOTICE_MS 2500  // after a low-voltage reset: show why this long before starting the radio
 #endif
+#ifndef BATTERY_READ_MS
+#define BATTERY_READ_MS 10000  // battery voltage: how often (sooner while USB coming or going is being confirmed)
+#endif
+#ifndef BATTERY_SAMPLES
+#define BATTERY_SAMPLES 16  // ...and ADC samples averaged into one reading
+#endif
+#ifndef BATTERY_LOG_MS
+#define BATTERY_LOG_MS (5UL * 60UL * 1000UL)  // log the reading this often, besides every visible change
+#endif
 #define HTTP_CONNECT_TIMEOUT_MS 10000
 #define KNOB_SAMPLE_US 500  // both knob lines are sampled this often

@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "backoff.h"
+#include "battery.h"
 #include "game_sync.h"
 #include "input.h"
 #include "layout.h"
@@ -86,6 +87,8 @@ class App {
   // the server it was issued by: another server means pairing again.
   void setServer(const std::string& url, uint64_t nowMs);
   void setWifi(WifiState st, uint64_t nowMs);
+  // What the battery indicator shows (BatteryMonitor::status()).
+  void setBattery(const BatteryStatus& s);
   void setPortalInfo(const std::string& ssid, const std::string& password, const std::string& ip);
   void onGesture(const Gesture& g, uint64_t nowMs);
   void onKnob(int steps, uint64_t nowMs);
@@ -115,6 +118,7 @@ class App {
   uint32_t revision() const { return revision_; }  // bumps on any visible change
   Screen screen() const;
   WifiState wifi() const { return wifi_; }
+  const BatteryStatus& battery() const { return battery_; }
   bool everOnline() const { return everOnline_; }
   bool paired() const;
   const std::string& server() const { return settings_.server; }
@@ -217,6 +221,7 @@ class App {
   uint32_t credGen_ = 1;
   WifiState wifi_ = WifiState::Connecting;
   bool everOnline_ = false;
+  BatteryStatus battery_;
   bool portalClosable_ = false;
   bool portalCloseRequested_ = false;
   std::string serverError_;

@@ -431,7 +431,7 @@ void test_wifi_setup_shows_firmware_version() {
   auto empty = renderFor("", "");
   auto bandInked = [](const std::vector<uint16_t>& buf) {
     int n = 0;
-    for (int y = 332; y <= 340; y++)
+    for (int y = 85; y <= 93; y++)
       for (int x = 130; x <= 230; x++)
         if (buf[(size_t)y * 360 + x] == color::kDim) n++;
     return n;
@@ -440,6 +440,207 @@ void test_wifi_setup_shows_firmware_version() {
   TEST_ASSERT_TRUE(bandInked(a) > 20);
   TEST_ASSERT_TRUE(bandInked(e) > 20);
   TEST_ASSERT_TRUE(a != b);
+}
+
+// ---- battery indicator --------------------------------------------------------------
+
+static BatteryStatus onBattery(int percent) {
+  BatteryStatus s;
+  s.source = PowerSource::Battery;
+  s.percent = percent;
+  return s;
+}
+static BatteryStatus onUsb() {
+  BatteryStatus s;
+  s.source = PowerSource::External;
+  return s;
+}
+
+static std::vector<uint16_t> rendered(const App& app, uint64_t now) {
+  std::vector<uint16_t> buf(360 * 360, 0);
+  Canvas c(360, 360, buf.data());
+  renderApp(app, now, c);
+  return buf;
+}
+
+// The indicator, with 2 px around it, must lie inside the status ring and cover
+// nothing but the plain background of the screen `app` is showing.
+static void checkBatteryIsClear(App& app, uint64_t now, const std::string& what) {
+  app.setBattery(BatteryStatus());
+  std::vector<uint16_t> plain = rendered(app, now);
+  std::vector<uint16_t> grounds = {color::kBg};
+  const GameSync* s = app.openSync();
+  bool game = app.screen() == Screen::Game && s && s->hasGame();
+  size_t seats = game ? s->game().players.size() : 0;
+  if (seats >= 3) grounds = {color::kCenter};
+  if (seats == 1 || seats == 2)
+    for (size_t i = 0; i < seats; i++) {
+      grounds.push_back(kSeatPalette[i].dim);
+      grounds.push_back(kSeatPalette[i].selected);
+    }
+  for (const BatteryStatus& b : {onBattery(100), onBattery(0), onUsb()}) {
+    app.setBattery(b);
+    std::vector<uint16_t> with = rendered(app, now);
+    int x0 = 360, y0 = 360, x1 = -1, y1 = -1;
+    for (int y = 0; y < 360; y++)
+      for (int x = 0; x < 360; x++)
+        if (with[y * 360 + x] != plain[y * 360 + x]) {
+          x0 = std::min(x0, x), x1 = std::max(x1, x);
+          y0 = std::min(y0, y), y1 = std::max(y1, y);
+        }
+    TEST_ASSERT_TRUE_MESSAGE(x1 - x0 >= 35 && y1 - y0 >= 9, what.c_str());
+    for (int y = y0 - 2; y <= y1 + 2; y++)
+      for (int x = x0 - 2; x <= x1 + 2; x++) {
+        uint16_t p = plain[y * 360 + x];
+        bool ok = std::find(grounds.begin(), grounds.end(), p) != grounds.end();
+        // With two seats it sits on the line between them, outline included.
+        if (seats == 2 && p == color::kSeatOutline && y >= 175 && y <= 184) ok = true;
+        TEST_ASSERT_TRUE_MESSAGE(ok, (what + " at " + std::to_string(x) + "," + std::to_string(y)).c_str());
+      }
+  }
+  app.setBattery(BatteryStatus());
+  TEST_ASSERT_TRUE_MESSAGE(rendered(app, now) == plain, what.c_str());  // unknown draws nothing
+}
+
+namespace {
+struct UiRig {
+  FakeStorage st;
+  FakeRng rng;
+  App app;
+  uint64_t now = 1000;
+  UiRig() : app(config(), st, rng) {
+    StoredSettings s;
+    s.server = "https://t.example";
+    app.begin(s, now);
+  }
+  static AppConfig config() {
+    AppConfig c;
+    c.firmware = "0.2.1";
+    return c;
+  }
+  void answer(const std::string& body) {
+    HttpRequest q;
+    uint32_t t;
+    TEST_ASSERT_TRUE(app.nextRequest(Channel::Main, now, q, t));
+    app.onResponse(Channel::Main, resp(200, body), now);
+  }
+  void gesture(GestureType type) {
+    Gesture g;
+    g.type = type;
+    g.x = g.y = 180;
+    app.onGesture(g, now);
+  }
+  void pair() {
+    app.setWifi(WifiState::Up, now);
+    answer(pairJson());
+    now += 5000;
+    answer(approvedJson());
+  }
+  // As it is, offline, and each with a message up.
+  void check(const std::string& what) {
+    WifiState wifi = app.wifi();
+    now += 60000;  // the last message is gone
+    checkBatteryIsClear(app, now, what);
+    app.serverRejected("bad URL", now);
+    checkBatteryIsClear(app, now, what + " + toast");
+    if (wifi != WifiState::Up) return;
+    app.setWifi(WifiState::Connecting, now);
+    checkBatteryIsClear(app, now, what + " + offline + toast");
+    now += 60000;
+    checkBatteryIsClear(app, now, what + " + offline");
+    app.setWifi(WifiState::Up, now);
+  }
+};
+}  // namespace
+
+void test_battery_clear_on_every_screen() {
+  UiRig r;
+  r.check("connecting");
+  r.app.setPortalInfo("TCGLense-Life-ABCD", "abcdefghjk", "192.168.4.1");
+  r.app.setWifi(WifiState::Portal, r.now);
+  r.app.setPortalClosable(true);
+  r.check("setup");
+  r.app.setWifi(WifiState::Up, r.now);
+  r.check("pairing, no code");
+  r.answer(pairJson());
+  checkBatteryIsClear(r.app, r.now, "pairing");
+  checkBatteryIsClear(r.app, r.now + 700000, "pairing, expired");
+  r.now += 5000;
+  r.answer(approvedJson());
+  r.check("picker, loading");
+  r.answer("{\"games\":[" + gameJson(42, "v", std::vector<int>(12, 40)) + "," + gameJson(43, "v", {40}) + "]}");
+  r.app.onKnob(1, r.now);
+  r.check("picker");
+  r.app.onKnob(1, r.now);
+  r.gesture(GestureType::Tap);
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::NewGame);
+  r.check("new game");
+  r.gesture(GestureType::LongPress);
+  r.gesture(GestureType::LongPress);
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Settings);
+  for (int i = 0; i < App::kSettingsItems; i++, r.app.onKnob(1, r.now)) r.check("settings");
+}
+
+void test_battery_clear_in_every_game() {
+  for (int n = 1; n <= 12; n++)
+    for (int life : {7, -120, 9999}) {
+      std::string what = std::to_string(n) + " seats at " + std::to_string(life);
+      UiRig r;
+      r.pair();
+      std::vector<int> lives(n, life);
+      r.answer("{\"games\":[" + gameJson(42, "v", lives) + "]}");
+      r.gesture(GestureType::Tap);
+      TEST_ASSERT_TRUE(r.app.screen() == Screen::Game);
+      r.check(what);
+      for (int seat = 0; seat < std::min(n, 2); seat++) {  // with two, both halves
+        Gesture g;
+        g.type = GestureType::Tap;
+        g.x = (int)r.app.layout().regions[seat].labelX;
+        g.y = (int)r.app.layout().regions[seat].labelY;
+        r.app.onGesture(g, r.now);
+        TEST_ASSERT_EQUAL(seat, r.app.selectedSeatIndex());
+        r.app.onKnob(-13, r.now);
+        r.check(what + ", changes unsent");
+      }
+      std::string over = gameJson(42, "v2", lives, "finished", std::vector<std::string>(n, "loss"));
+      HttpRequest q;
+      uint32_t t;
+      TEST_ASSERT_TRUE(r.app.nextRequest(Channel::Poll, r.now, q, t));
+      r.app.onResponse(Channel::Poll, resp(200, "{\"changed\":true,\"game\":" + over + "}"), r.now);
+      TEST_ASSERT_TRUE(r.app.screen() == Screen::Finished);
+      r.check(what + ", finished");
+    }
+}
+
+void test_battery_look() {
+  UiRig r;
+  auto count = [&](const BatteryStatus& b, uint16_t col) {
+    r.app.setBattery(b);
+    std::vector<uint16_t> buf = rendered(r.app, r.now);
+    int n = 0;
+    for (int y = 336; y <= 348; y++) n += (int)std::count(&buf[y * 360 + 140], &buf[y * 360 + 220], col);
+    return n;
+  };
+  // The fill follows the level...
+  int last = 0;
+  for (int p = 25; p <= 100; p += 25) {
+    int n = count(onBattery(p), color::kOk);
+    TEST_ASSERT_TRUE(n > last);
+    last = n;
+  }
+  // ...its colour the thresholds...
+  TEST_ASSERT_EQUAL(0, count(onBattery(25), color::kWarn));
+  TEST_ASSERT_TRUE(count(onBattery(20), color::kWarn) > 50);
+  TEST_ASSERT_TRUE(count(onBattery(15), color::kWarn) > 50);
+  TEST_ASSERT_TRUE(count(onBattery(10), color::kBad) > 50);
+  TEST_ASSERT_TRUE(count(onBattery(0), color::kBad) > 50);
+  // ...and external power looks like none of them.
+  TEST_ASSERT_TRUE(count(onUsb(), color::kAccent) > 100);
+  for (uint16_t c : {color::kOk, color::kWarn, color::kBad, color::kSeatName}) TEST_ASSERT_EQUAL(0, count(onUsb(), c));
+  // Readable on both grounds it is drawn on.
+  for (uint16_t ground : {color::kBg, color::kCenter})
+    for (uint16_t c : {color::kSeatName, color::kWarn, color::kBad, color::kAccent})
+      TEST_ASSERT_TRUE(contrast(c, ground) >= 3.9);
 }
 
 int main(int, char**) {
@@ -459,5 +660,8 @@ int main(int, char**) {
   RUN_TEST(test_render_game_highlights_selected);
   RUN_TEST(test_render_every_screen);
   RUN_TEST(test_wifi_setup_shows_firmware_version);
+  RUN_TEST(test_battery_clear_on_every_screen);
+  RUN_TEST(test_battery_clear_in_every_game);
+  RUN_TEST(test_battery_look);
   return UNITY_END();
 }
