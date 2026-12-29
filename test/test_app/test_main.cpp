@@ -468,6 +468,19 @@ void test_back_keeps_draining_and_settings() {
   r.tap(180, 170);
   TEST_ASSERT_TRUE(r.app.takePortalRequest());
   TEST_ASSERT_FALSE(r.app.takePortalRequest());
+  // The setup screen shows over a working Wi-Fi, and holding leaves it when
+  // there is a saved Wi-Fi to go back to.
+  r.app.setWifi(WifiState::Portal, r.now);
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::WifiSetup);
+  r.gesture(GestureType::LongPress);
+  TEST_ASSERT_FALSE(r.app.takePortalCloseRequest());
+  r.app.setPortalClosable(true);
+  r.gesture(GestureType::LongPress);
+  TEST_ASSERT_TRUE(r.app.takePortalCloseRequest());
+  TEST_ASSERT_FALSE(r.app.takePortalCloseRequest());
+  r.app.setPortalClosable(false);
+  r.app.setWifi(WifiState::Up, r.now);
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Picker);
   r.gesture(GestureType::LongPress);
   r.app.onKnob(1, r.now);  // "Forget pairing"
   r.tap(180, 220);

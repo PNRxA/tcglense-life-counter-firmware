@@ -6,6 +6,9 @@
 #include <atomic>
 #include <string>
 
+#include "config.h"
+#include "portal_policy.h"
+
 namespace tcgd {
 
 class WifiSetup {
@@ -20,7 +23,11 @@ class WifiSetup {
   // A server URL was submitted in the portal since the last call.
   bool takeSubmittedServer(std::string& out);
   bool hasSavedWifi() { return wm_.getWiFiIsSaved(); }
-  void openPortal();     // e.g. after a reset, or on demand
+  // On demand; carried out by the next process().
+  void openPortal() { policy_.requestOpen(); }
+  void closePortal() { policy_.requestClose(); }
+  // The portal is open and there is a saved Wi-Fi to go back to.
+  bool canClosePortal() const { return canClose_; }
   void eraseWifi();      // forget the saved network (factory reset)
   std::string ssid() const;
 
@@ -34,11 +41,9 @@ class WifiSetup {
   std::string apSsid_, apPassword_;
   bool portalOpened_ = false;
   bool serverSubmitted_ = false;
-  bool portalForFailingWifi_ = false;
-  bool joinTried_ = false;  // a Wi-Fi was submitted in the portal and is being joined
-  uint32_t portalSince_ = 0;
-  uint32_t disconnectedSince_ = 0;
-  bool wasConnected_ = false;
+  PortalPolicy policy_{{WIFI_RETRY_BEFORE_PORTAL_MS, WIFI_PORTAL_TIMEOUT_S * 1000ULL}};
+  PortalPolicy::Save save_ = PortalPolicy::Save::None;  // what the form was just used for
+  bool canClose_ = false;
   std::atomic<bool> lowPower_{false};
   int8_t fullPower_ = 0;  // 0.25 dBm, read from the driver before first lowering it
 };

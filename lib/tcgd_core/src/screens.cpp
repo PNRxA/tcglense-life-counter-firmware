@@ -63,6 +63,7 @@ void toast(const App& app, uint64_t nowMs, Canvas& c, int y = 318) {
 }
 
 void wifiSetup(const App& app, Canvas& c) {
+  if (app.portalClosable()) text(c, 44, "Hold: back", 1, color::kDim);
   text(c, 70, "Wi-Fi setup", 2, color::kAccent);
   text(c, 110, "Join this Wi-Fi:", 1, color::kDim);
   text(c, 135, app.portalSsid().empty() ? std::string("(starting...)") : app.portalSsid(), 2, color::kText);

@@ -1,12 +1,17 @@
 #include "wifi_setup.h"
 
 #include <WiFi.h>
+#include <esp_timer.h>
 #include <esp_wifi.h>
 
 #include "config.h"
 #include "url.h"
 
 namespace tcgd {
+
+namespace {
+uint64_t nowMs() { return (uint64_t)(esp_timer_get_time() / 1000); }
+}  // namespace
 
 void WifiSetup::setPortalPower(bool low) {
   if (low == lowPower_) return;
@@ -54,17 +59,20 @@ void WifiSetup::begin(const std::string& apSsid, const std::string& apPassword, 
   wm_.setShowInfoErase(false);
   wm_.setAPCallback([this](WiFiManager*) {
     portalOpened_ = true;
-    portalSince_ = millis();
   });
-  // Wi-Fi chosen in the portal: join it at full power (WiFiManager connects
-  // ~2 s after this callback, still inside wm_.process()).
+  // The form was saved. With a Wi-Fi (or a new password for the saved one):
+  // join it at full power - WiFiManager connects ~2 s after this callback,
+  // still inside wm_.process(). Otherwise only the server URL was changed.
   wm_.setPreSaveConfigCallback([this]() {
-    joinTried_ = true;
-    setPortalPower(false);
+    bool join = wm_.server->arg("s") != "" || (wm_.server->arg("p") != "" && wm_.getWiFiIsSaved());
+    save_ = join ? PortalPolicy::Save::Join : PortalPolicy::Save::ServerOnly;
+    if (join) setPortalPower(false);
   });
   wm_.setSaveParamsCallback([this]() { serverSubmitted_ = true; });
 
-  if (!wm_.getWiFiIsSaved()) {
+  bool saved = wm_.getWiFiIsSaved();
+  policy_.begin(saved, nowMs());
+  if (!saved) {
     // First boot: straight to the portal (non-blocking; process() serves it).
     // The hotspot transmits and listens without pause, which a battery may not
     // hold up at full power.
@@ -75,58 +83,29 @@ void WifiSetup::begin(const std::string& apSsid, const std::string& apPassword, 
     // it keeps failing (a router that boots slower than the counter must
     // not cost a trip to the setup screen).
     WiFi.begin();
-    disconnectedSince_ = millis();
   }
 }
 
 bool WifiSetup::process() {
-  if (wm_.getConfigPortalActive()) {
-    wm_.process();
-    // The call that handles the form also joins the chosen Wi-Fi (and waits up
-    // to setConnectTimeout()). Not connected: the hotspot stays up, quiet again.
-    if (WiFi.status() != WL_CONNECTED && wm_.getConfigPortalActive()) {
-      setPortalPower(true);
-      if (joinTried_ && wm_.getWiFiIsSaved()) {
-        // Treat it as a failing saved network from here: background retries
-        // are at low power now, so after WIFI_PORTAL_TIMEOUT_S close the
-        // portal and try again at full power.
-        portalForFailingWifi_ = true;
-        portalSince_ = millis();
-      }
-    }
-    joinTried_ = false;
-    if (portalForFailingWifi_ && WiFi.status() != WL_CONNECTED &&
-        millis() - portalSince_ > (uint32_t)WIFI_PORTAL_TIMEOUT_S * 1000UL) {
-      // Nobody came; go back to trying the saved network.
-      wm_.stopConfigPortal();
-      portalForFailingWifi_ = false;
-      setPortalPower(false);
-      WiFi.mode(WIFI_STA);
-      WiFi.begin();
-      disconnectedSince_ = millis();
-    }
+  if (wm_.getConfigPortalActive()) wm_.process();
+  // The call that handles the form also joins the chosen Wi-Fi (and waits up
+  // to setConnectTimeout()), so the outcome is known here.
+  PortalPolicy::Input in;
+  in.active = wm_.getConfigPortalActive();
+  in.up = WiFi.status() == WL_CONNECTED;
+  in.saved = in.up || wm_.getWiFiIsSaved();
+  in.save = save_;
+  save_ = PortalPolicy::Save::None;
+  PortalPolicy::Action a = policy_.update(in, nowMs());
+  if (a.close) wm_.stopConfigPortal();
+  if (a.open) startPortal();
+  setPortalPower(policy_.isOpen());  // full again once closed; low again after a failed join
+  if (a.reconnect) {
+    WiFi.mode(WIFI_STA);
+    WiFi.begin();
   }
-  bool up = WiFi.status() == WL_CONNECTED;
-  if (up) {
-    if (wm_.getConfigPortalActive()) {
-      wm_.stopConfigPortal();
-      portalForFailingWifi_ = false;
-    }
-    wasConnected_ = true;
-    disconnectedSince_ = millis();
-  } else if (!wm_.getConfigPortalActive() && wm_.getWiFiIsSaved() &&
-             millis() - disconnectedSince_ > WIFI_RETRY_BEFORE_PORTAL_MS) {
-    portalForFailingWifi_ = true;
-    startPortal();
-  }
-  if (!wm_.getConfigPortalActive()) setPortalPower(false);  // closed: connected, timed out or "exit"
-  return up;
-}
-
-void WifiSetup::openPortal() {
-  if (wm_.getConfigPortalActive()) return;
-  portalForFailingWifi_ = false;
-  startPortal();
+  canClose_ = policy_.isOpen() && in.saved;
+  return WiFi.status() == WL_CONNECTED;
 }
 
 bool WifiSetup::takePortalOpened() {

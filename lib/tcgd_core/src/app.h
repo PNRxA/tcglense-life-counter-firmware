@@ -101,6 +101,11 @@ class App {
   // ---- platform hooks -----------------------------------------------------------
   // The settings screen asked for the Wi-Fi/server portal.
   bool takePortalRequest();
+  // The setup screen can be left on the device (there is a saved Wi-Fi to go
+  // back to), and the user did.
+  void setPortalClosable(bool closable);
+  bool portalClosable() const { return portalClosable_; }
+  bool takePortalCloseRequest();
 
   // ---- state for rendering / tests ---------------------------------------------
   uint32_t revision() const { return revision_; }  // bumps on any visible change
@@ -208,6 +213,8 @@ class App {
   uint32_t credGen_ = 1;
   WifiState wifi_ = WifiState::Connecting;
   bool everOnline_ = false;
+  bool portalClosable_ = false;
+  bool portalCloseRequested_ = false;
   std::string portalSsid_, portalPassword_, portalIp_;
   bool portalRequested_ = false;
 

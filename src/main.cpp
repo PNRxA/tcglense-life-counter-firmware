@@ -340,6 +340,7 @@ void loop() {
   {
     std::lock_guard<std::mutex> l(g_mu);
     g_app->setWifi(g_wifi.portalActive() ? WifiState::Portal : (up ? WifiState::Up : WifiState::Connecting), now);
+    g_app->setPortalClosable(g_wifi.canClosePortal());
     if (gotServer) {
       BaseUrl b = normalizeBaseUrl(submitted);
       if (b.ok) {
@@ -351,6 +352,7 @@ void loop() {
       }
     }
     if (g_app->takePortalRequest()) g_wifi.openPortal();
+    if (g_app->takePortalCloseRequest()) g_wifi.closePortal();
   }
   if (gotServer) {
     BaseUrl b = normalizeBaseUrl(submitted);

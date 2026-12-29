@@ -165,6 +165,18 @@ void App::setPortalInfo(const std::string& ssid, const std::string& password, co
   touch();
 }
 
+void App::setPortalClosable(bool closable) {
+  if (closable == portalClosable_) return;
+  portalClosable_ = closable;
+  touch();
+}
+
+bool App::takePortalCloseRequest() {
+  bool v = portalCloseRequested_;
+  portalCloseRequested_ = false;
+  return v;
+}
+
 bool App::takePortalRequest() {
   bool v = portalRequested_;
   portalRequested_ = false;
@@ -780,6 +792,9 @@ void App::onKnob(int steps, uint64_t nowMs) {
 void App::onGesture(const Gesture& g, uint64_t nowMs) {
   if (g.type == GestureType::None) return;
   switch (screen()) {
+    case Screen::WifiSetup:
+      if (isBack(g) && portalClosable_) portalCloseRequested_ = true;
+      break;
     case Screen::Pairing:
       if (g.type == GestureType::LongPress) {
         settingsFocus_ = 0;
