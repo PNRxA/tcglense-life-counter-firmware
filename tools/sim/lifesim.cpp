@@ -51,8 +51,8 @@ const char* kUsage = R"(lifesim - the TCGLense life-counter firmware core on the
 
 Options:
   --server URL        http:// base URL of a TCGLense API (or tools/mock_server.py)
-  --state-file F      where the token, the LED brightness and the offline game are
-                      kept (default .lifesim.json, mode 0600)
+  --state-file F      where the token, the brightness and dimming settings and the
+                      offline game are kept (default .lifesim.json, mode 0600)
   --wifi STATE        Wi-Fi at the start: up (default), down (connecting to a saved
                       one) or portal (first-time setup, never online)
   --script S          commands separated by ';' or newlines
@@ -125,6 +125,8 @@ class FileStorage : public Storage {
     s.deviceName = doc["name"] | "";
     s.offlineGame = doc["offline_game"] | "";
     s.ledBrightness = doc["led_brightness"] | s.ledBrightness;
+    s.screenBrightness = doc["screen_brightness"] | s.screenBrightness;
+    s.dimAfter = doc["dim_after"] | s.dimAfter;
   }
   void saveCredential(const std::string& token, const std::string& server, long long id,
                       const std::string& name) override {
@@ -144,6 +146,16 @@ class FileStorage : public Storage {
   void saveLedBrightness(int percent) override {
     JsonDocument doc = read();
     doc["led_brightness"] = percent;
+    write(doc);
+  }
+  void saveScreenBrightness(int percent) override {
+    JsonDocument doc = read();
+    doc["screen_brightness"] = percent;
+    write(doc);
+  }
+  void saveDimAfter(int seconds) override {
+    JsonDocument doc = read();
+    doc["dim_after"] = seconds;
     write(doc);
   }
   bool saveOfflineGame(const std::string& encoded) override {
@@ -594,7 +606,9 @@ class Sim {
     if (app_->offlineOpen() && app_->offlineGame().exists())
       s += " offline_lives=" + app_->offlineGame().lives() +
            " offline_selected=" + std::to_string(app_->offlineGame().selected());
-    s += " unsent=" + std::to_string(app_->unsentChanges()) + " led=" + std::to_string(app_->ledBrightness());
+    s += " unsent=" + std::to_string(app_->unsentChanges()) + " led=" + std::to_string(app_->ledBrightness()) +
+         " brightness=" + std::to_string(app_->screenBrightness()) +
+         " dim_after=" + std::to_string(app_->dimAfter());
     printf("%s\n", s.c_str());
     fflush(stdout);
   }

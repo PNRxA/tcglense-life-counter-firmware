@@ -16,6 +16,16 @@ struct FakeStorage : tcgd::Storage {
     led = percent;
     ledSaves++;
   }
+  int screen = -1, screenSaves = 0;
+  void saveScreenBrightness(int percent) override {
+    screen = percent;
+    screenSaves++;
+  }
+  int dim = -1, dimSaves = 0;
+  void saveDimAfter(int seconds) override {
+    dim = seconds;
+    dimSaves++;
+  }
   void saveCredential(const std::string& t, const std::string& s, long long i, const std::string& n) override {
     token = t;
     server = s;

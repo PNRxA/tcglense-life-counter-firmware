@@ -664,8 +664,18 @@ void test_version_on_every_screen_but_the_counters() {
   p.check("settings", Screen::Settings, 10000);
   p.both([](App& a) { a.onKnob(1, 10000); });
   p.gesture(GestureType::Tap, 10000);
-  p.check("editing the brightness, toast", Screen::Settings, 10000);
-  p.check("editing the brightness, hint", Screen::Settings, 20000);
+  p.check("editing the screen brightness, toast", Screen::Settings, 10000);
+  p.check("editing the screen brightness, hint", Screen::Settings, 20000);
+  p.gesture(GestureType::Tap, 10000);
+  p.both([](App& a) { a.onKnob(1, 10000); });
+  p.gesture(GestureType::Tap, 10000);
+  p.check("editing the dimming delay, toast", Screen::Settings, 10000);
+  p.check("editing the dimming delay, hint", Screen::Settings, 20000);
+  p.gesture(GestureType::Tap, 10000);
+  p.both([](App& a) { a.onKnob(1, 10000); });
+  p.gesture(GestureType::Tap, 10000);
+  p.check("editing the LED brightness, toast", Screen::Settings, 10000);
+  p.check("editing the LED brightness, hint", Screen::Settings, 20000);
   p.gesture(GestureType::LongPress, 10000);
   p.gesture(GestureType::LongPress, 10000);
   p.both([](App& a) { a.onKnob(1, 10000); });
@@ -966,17 +976,77 @@ void test_battery_clear_in_settings() {
     r.pair();
     r.act(GestureType::LongPress);
     TEST_ASSERT_TRUE(r.app.screen() == Screen::Settings);
-    TEST_ASSERT_EQUAL(ring ? 4 : 3, r.app.settingsRows());
+    TEST_ASSERT_EQUAL(ring ? 6 : 5, r.app.settingsRows());
     for (int i = 0; i < r.app.settingsRows(); i++, r.knob(1))
       r.clearAll("settings, " + std::to_string(r.app.settingsRows()) + " rows, on " + std::to_string(i));
-    if (!ring) continue;
-    r.knob(-10);
-    r.knob(1);
-    r.act(GestureType::Tap);
-    for (int steps : {0, -20, 20}) {  // 25 %, off, 100 %
-      r.knob(steps);
-      TEST_ASSERT_TRUE(r.app.editingBrightness());
-      r.clearAll("editing the brightness, " + std::to_string(r.app.ledBrightness()) + "%");
+    for (int row = 1; row <= (ring ? 3 : 2); row++) {
+      r.knob(-10);
+      r.knob(row);
+      r.act(GestureType::Tap);
+      for (int steps : {0, -20, 20}) {  // the default, both ends
+        r.knob(steps);
+        TEST_ASSERT_TRUE(r.app.editing(r.app.settingsRow(row)));
+        r.clearAll("editing row " + std::to_string(row) + " after " + std::to_string(steps));
+      }
+      r.act(GestureType::Tap);
+    }
+  }
+}
+
+// The highlighted row keeps clear of everything around it: the other rows, the
+// header, the hint or a message, and the status ring. While a setting is edited,
+// its label and value are apart.
+void test_settings_rows_are_apart() {
+  for (bool ring : {false, true}) {
+    BatteryRig r(ring);
+    r.pair();
+    r.act(GestureType::LongPress);
+    auto check = [&](int row, bool toast) {
+      std::string what = std::to_string(r.app.settingsRows()) + " rows, on " + std::to_string(row);
+      if (r.app.editing()) what += ", editing";
+      if (toast) what += ", toast";
+      std::vector<uint16_t> b = rendered(r.app, r.now);
+      auto at = [&](int x, int y) { return b[(size_t)y * 360 + x]; };
+      uint16_t pill = r.app.settingsRow(row) == SettingsRow::Forget ? color::kBad : color::kSeatSelected;
+      int y0 = 360, y1 = -1;
+      for (int y = 0; y < 360; y++)
+        for (int x = 0; x < 360; x++)
+          if (at(x, y) == pill) y0 = std::min(y0, y), y1 = std::max(y1, y);
+      TEST_ASSERT_TRUE_MESSAGE(y1 - y0 >= 29, what.c_str());
+      for (int y : {y0 - 2, y0 - 1, y1 + 1, y1 + 2})
+        for (int x = 0; x < 360; x++)
+          if ((x - 180) * (x - 180) + (y - 180) * (y - 180) < 173 * 173)
+            TEST_ASSERT_EQUAL_HEX16_MESSAGE(color::kBg, at(x, y), (what + " at y " + std::to_string(y)).c_str());
+      for (int y = 0; y < 360; y++)
+        for (int x = 0; x < 360; x++) {
+          int d = (x - 180) * (x - 180) + (y - 180) * (y - 180);
+          if (d > 168 * 168 && d < 173 * 173) TEST_ASSERT_EQUAL_HEX16_MESSAGE(color::kBg, at(x, y), what.c_str());
+        }
+      if (!r.app.editing()) return;
+      int label = 0, value = 360;  // the label's last column, the value's first
+      for (int y = y0 + 8; y <= y1 - 8; y++)
+        for (int x = 34; x < 326; x++) {
+          if (at(x, y) == color::kDim) label = std::max(label, x);
+          if (at(x, y) == color::kText) value = std::min(value, x);
+        }
+      TEST_ASSERT_TRUE_MESSAGE(label > 100 && value < 326 && value - label >= 12, what.c_str());
+    };
+    auto both = [&](int row) {
+      r.now += 20000;
+      check(row, false);
+      r.both([&](App& a) { a.serverRejected("not a usable URL, and a long text too", r.now); });
+      check(row, true);
+    };
+    for (int i = 0; i < r.app.settingsRows(); i++, r.knob(1)) both(i);
+    for (int row = 1; row <= (ring ? 3 : 2); row++) {
+      r.knob(-10);
+      r.knob(row);
+      r.act(GestureType::Tap);
+      for (int steps : {-20, 1, 1, 1, 1, 20}) {  // every "Dim after", both ends of the others
+        r.knob(steps);
+        both(row);
+      }
+      r.act(GestureType::Tap);
     }
   }
 }
@@ -1188,6 +1258,7 @@ int main(int, char**) {
   RUN_TEST(test_version_on_finished_and_long);
   RUN_TEST(test_battery_clear_on_every_screen);
   RUN_TEST(test_battery_clear_in_settings);
+  RUN_TEST(test_settings_rows_are_apart);
   RUN_TEST(test_battery_clear_in_every_game);
   RUN_TEST(test_battery_clear_on_the_local_game_screens);
   RUN_TEST(test_battery_clear_in_every_local_game);

@@ -106,6 +106,17 @@ Screen App::screen() const {
   return screen_;
 }
 
+// `value` after so many detents on row `r`.
+static int stepSetting(SettingsRow r, int value, int steps) {
+  if (r == SettingsRow::DimAfter) {
+    const int n = (int)(std::end(kDimAfterChoices) - std::begin(kDimAfterChoices));
+    int i = (int)(std::find(kDimAfterChoices, kDimAfterChoices + n, value) - kDimAfterChoices);
+    return kDimAfterChoices[std::max(0, std::min(n - 1, i + steps))];
+  }
+  int lowest = r == SettingsRow::ScreenBrightness ? kScreenBrightnessMin : 0;
+  return std::max(lowest, std::min(100, value + steps * kBrightnessStep));
+}
+
 void App::begin(const StoredSettings& s, uint64_t nowMs) {
   settings_ = s;
   if (!paired()) {
@@ -115,10 +126,14 @@ void App::begin(const StoredSettings& s, uint64_t nowMs) {
     settings_.deviceName.clear();
   }
   // Whatever flash holds, only what the knob can set.
-  int led = std::max(0, std::min(100, settings_.ledBrightness));
-  settings_.ledBrightness = (led + kLedBrightnessStep / 2) / kLedBrightnessStep * kLedBrightnessStep;
-  savedBrightness_ = settings_.ledBrightness;
-  editBrightness_ = false;
+  for (SettingsRow r : {SettingsRow::ScreenBrightness, SettingsRow::LedBrightness}) {
+    int v = stepSetting(r, setting(r), 0);
+    setting(r) = (v + kBrightnessStep / 2) / kBrightnessStep * kBrightnessStep;
+  }
+  if (std::find(std::begin(kDimAfterChoices), std::end(kDimAfterChoices), settings_.dimAfter) ==
+      std::end(kDimAfterChoices))
+    settings_.dimAfter = kDimAfterDefault;
+  editing_.reset();
   screen_ = paired() ? Screen::Picker : Screen::Pairing;
   listStale_ = true;
   if (!s.offlineGame.empty()) {
@@ -457,7 +472,7 @@ void App::tick(uint64_t nowMs) {
       (nowMs - offlineLastTurnMs_ >= cfg_.offlineSaveQuietMs || nowMs - offlineFirstTurnMs_ >= cfg_.offlineSaveMaxMs))
     saveOffline(nowMs, true);
   // The settings can close under the user (portal, unpaired, another server).
-  if (editBrightness_ && (screen() != Screen::Settings || nowMs >= editUntil_)) finishBrightnessEdit();
+  if (editing_ && (screen() != Screen::Settings || nowMs >= editUntil_)) finishEdit();
   if (screen_ == Screen::Picker && paired() && nowMs - listAtMs_ >= cfg_.listRefreshMs) listStale_ = true;
   // Repaint once a second for the pairing countdown, and when a toast expires.
   if (screen() == Screen::Pairing && nowMs / 1000 != lastSecond_) {
@@ -848,11 +863,12 @@ void App::onKnob(int steps, uint64_t nowMs) {
       touch();
       break;
     case Screen::Settings: {
-      if (editBrightness_) {
+      if (editing_) {
         editUntil_ = nowMs + cfg_.editMs;
-        int v = std::max(0, std::min(100, settings_.ledBrightness + steps * kLedBrightnessStep));
-        if (v != settings_.ledBrightness) {
-          settings_.ledBrightness = v;
+        int& value = setting(*editing_);
+        int v = stepSetting(*editing_, value, steps);
+        if (v != value) {
+          value = v;
           touch();
         }
         break;
@@ -969,25 +985,40 @@ void App::onFinishedGesture(const Gesture& g, uint64_t nowMs) {
 }
 
 SettingsRow App::settingsRow(int i) const {
-  if (i > 0 && !cfg_.ledRing) i++;
+  if (i >= (int)SettingsRow::LedBrightness && !cfg_.ledRing) i++;
   return (SettingsRow)i;
 }
 
+int& App::setting(SettingsRow r) {
+  return r == SettingsRow::ScreenBrightness ? settings_.screenBrightness
+         : r == SettingsRow::DimAfter       ? settings_.dimAfter
+                                            : settings_.ledBrightness;
+}
+
 // Saves once per edit, not per detent: flash wears.
-void App::finishBrightnessEdit() {
-  if (!editBrightness_) return;
-  editBrightness_ = false;
-  if (settings_.ledBrightness != savedBrightness_) {
-    savedBrightness_ = settings_.ledBrightness;
-    storage_.saveLedBrightness(savedBrightness_);
-    log("LED brightness=" + std::to_string(savedBrightness_));
+void App::finishEdit() {
+  if (!editing_) return;
+  SettingsRow row = *editing_;
+  int v = setting(row);
+  editing_.reset();
+  if (v != editFrom_) {
+    if (row == SettingsRow::ScreenBrightness) {
+      storage_.saveScreenBrightness(v);
+      log("SCREEN brightness=" + std::to_string(v));
+    } else if (row == SettingsRow::DimAfter) {
+      storage_.saveDimAfter(v);
+      log("DIM after=" + std::to_string(v));
+    } else {
+      storage_.saveLedBrightness(v);
+      log("LED brightness=" + std::to_string(v));
+    }
   }
   touch();
 }
 
 void App::onSettingsGesture(const Gesture& g, uint64_t nowMs) {
-  if (editBrightness_) {  // a tap or back ends the edit, not the settings
-    if (g.type == GestureType::Tap || isBack(g)) finishBrightnessEdit();
+  if (editing_) {  // a tap or back ends the edit, not the settings
+    if (g.type == GestureType::Tap || isBack(g)) finishEdit();
     return;
   }
   Screen back = paired() ? Screen::Picker : Screen::Pairing;
@@ -999,8 +1030,11 @@ void App::onSettingsGesture(const Gesture& g, uint64_t nowMs) {
       log("PORTAL requested");
       setScreen(back);
       break;
+    case SettingsRow::ScreenBrightness:
+    case SettingsRow::DimAfter:
     case SettingsRow::LedBrightness:
-      editBrightness_ = true;
+      editing_ = settingsRow(settingsFocus_);
+      editFrom_ = setting(*editing_);
       editUntil_ = nowMs + cfg_.editMs;
       touch();
       break;

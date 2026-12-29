@@ -1,8 +1,11 @@
-// What the vibration motor and the LED ring do, as pure logic: the board layer
-// (src/haptics.*, src/leds.*) only plays the effect / shows the pixels it is
-// given. Times are milliseconds, colours are RGB565 like the canvas's.
+// What the vibration motor, the LED ring and the backlight do, as pure logic: the
+// board layer (src/haptics.*, src/leds.*, src/display.*) only plays the effect /
+// shows the pixels / sets the level it is given. Times are milliseconds, colours
+// are RGB565 like the canvas's.
 #pragma once
 #include <stdint.h>
+
+#include <algorithm>
 
 #include "app.h"
 #include "input.h"
@@ -11,6 +14,15 @@ namespace tcgd {
 
 // How far the backlight is up; the ring and the motor follow it.
 enum class ScreenPower { Off, Dim, On };
+
+// The backlight's PWM level: `percent` (the setting) of `full` while in use.
+// Dimmed it is `dim`, but always well below that.
+int backlightLevel(ScreenPower power, int percent, int full, int dim);
+
+// The backlight after `idleMs` without input: dimmed after `dimAfterSec` (the
+// setting, 0 = never), off after `sleepAfterMs` in any case. Up while a setting
+// is being edited: that ends by itself, and dimming would spoil the preview.
+ScreenPower screenPower(uint64_t idleMs, int dimAfterSec, uint32_t sleepAfterMs, bool editing);
 
 // ---- vibration --------------------------------------------------------------------
 // In rising priority: of two effects due at once, the stronger one plays.
@@ -66,6 +78,12 @@ constexpr int kMaxRingLeds = 16;
 constexpr int ledLevel(int percent) {
   return percent <= 0 ? 0 : percent >= 100 ? kLedFull : kLedFull * percent / 100;
 }
+// What the ring runs at: a quarter of the setting while the screen is dimmed,
+// though not below the 5 % setting, to stay visible (nor above its own).
+constexpr int ringLevel(int percent, ScreenPower power) {
+  int on = ledLevel(percent);
+  return power == ScreenPower::Off ? 0 : power == ScreenPower::On ? on : std::min(on, std::max(on / 4, ledLevel(5)));
+}
 
 // Upper bound for the ring's current, taking 20 mA per fully lit channel (the
 // high end for WS2812 parts) and 1 mA per LED for its controller.
@@ -76,7 +94,7 @@ LedColor ledColor(uint16_t rgb565Color, int levelSum);
 
 struct RingInput {
   bool allowed = false;  // false: setup portal, or still booting -> all off
-  ScreenPower power = ScreenPower::On;  // only Off matters: dimming doesn't dim the ring
+  ScreenPower power = ScreenPower::On;  // the ring dims and goes dark with the screen
   int brightness = 100;                 // the setting, 0..100 %
   bool preview = false;                 // the setting is being changed: show previewColor
   uint16_t previewColor = 0;
@@ -103,6 +121,7 @@ RingInput ringInput(const App& app, ScreenPower power, uint64_t nowMs);
 // Never more than kMaxLightUps new colours in any second (the photosensitive
 // epilepsy limit is 3 flashes): while the total keeps changing the colour is
 // held, not blinked, and it is held longer when there were blinks just before.
+// The screen dimming or waking only changes the level, at once, blink or not.
 class RingLogic {
  public:
   static constexpr uint32_t kGapMs = 100;   // dark before and after the colour

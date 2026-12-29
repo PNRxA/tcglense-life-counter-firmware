@@ -37,7 +37,9 @@ class Transport {
   virtual HttpResponse send(const HttpRequest& req, uint32_t timeoutMs) = 0;
 };
 
-constexpr int kLedBrightnessDefault = 25;  // percent
+constexpr int kLedBrightnessDefault = 25;     // percent
+constexpr int kScreenBrightnessDefault = 80;  // percent
+constexpr int kDimAfterDefault = 30;          // seconds
 
 // What lives in flash. Wi-Fi credentials are kept by the Wi-Fi stack itself.
 struct StoredSettings {
@@ -48,6 +50,8 @@ struct StoredSettings {
   std::string deviceName;
   std::string offlineGame;  // OfflineGame::encode() (empty = none); not tied to any server
   int ledBrightness = kLedBrightnessDefault;  // LED ring, percent; not tied to the pairing
+  int screenBrightness = kScreenBrightnessDefault;  // backlight while in use, percent; likewise
+  int dimAfter = kDimAfterDefault;  // idle seconds until the backlight dims, 0 = never; likewise
 };
 
 class Storage {
@@ -56,11 +60,13 @@ class Storage {
   // Must be durable when it returns: the token is shown exactly once.
   virtual void saveCredential(const std::string& token, const std::string& server, long long deviceId,
                               const std::string& name) = 0;
-  // Leaves the offline game and the LED brightness alone.
+  // Leaves the offline game, the brightness settings and the dimming delay alone.
   virtual void clearCredential() = 0;
   // Replaces the one saved offline game. False if it could not be stored.
   virtual bool saveOfflineGame(const std::string& encoded) = 0;
   virtual void saveLedBrightness(int percent) = 0;
+  virtual void saveScreenBrightness(int percent) = 0;
+  virtual void saveDimAfter(int seconds) = 0;
 };
 
 class Rng {

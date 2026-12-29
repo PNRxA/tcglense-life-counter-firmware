@@ -5,6 +5,18 @@
 
 namespace tcgd {
 
+int backlightLevel(ScreenPower power, int percent, int full, int dim) {
+  if (power == ScreenPower::Off) return 0;
+  int on = full * percent / 100;
+  return power == ScreenPower::On ? on : std::min(dim, on / 2);
+}
+
+ScreenPower screenPower(uint64_t idleMs, int dimAfterSec, uint32_t sleepAfterMs, bool editing) {
+  if (editing) return ScreenPower::On;
+  if (idleMs >= sleepAfterMs) return ScreenPower::Off;
+  return dimAfterSec > 0 && idleMs >= (uint64_t)dimAfterSec * 1000 ? ScreenPower::Dim : ScreenPower::On;
+}
+
 void HapticLogic::onGesture(const Gesture& g, bool changed) {
   if (!changed || g.type == GestureType::None) return;
   want(isBack(g) ? HapticEffect::Back : HapticEffect::Tap);
@@ -65,7 +77,7 @@ RingInput ringInput(const App& app, ScreenPower power, uint64_t nowMs) {
     in.life = g.life(g.selected());
     return in;
   }
-  in.preview = app.editingBrightness();
+  in.preview = app.editing(SettingsRow::LedBrightness);
   in.previewColor = seatColors(0).selected;  // no seat is selected in the settings
   in.offline = app.wifi() != WifiState::Up;
   in.retrying = app.backingOff(nowMs);
@@ -156,7 +168,7 @@ void RingLogic::update(const RingInput& in, uint64_t nowMs, LedColor* out, int n
   if (!visible) return;
 
   step(nowMs);
-  int level = ledLevel(in.brightness);
+  int level = ringLevel(in.brightness, in.power);
   if (phase_ != Phase::Idle) {
     LedColor c;
     if (phase_ == Phase::Color) c = ledColor(shown_ > 0 ? rgb565(0, 255, 0) : rgb565(255, 0, 0), level);
