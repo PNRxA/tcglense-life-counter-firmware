@@ -18,7 +18,6 @@
 #include <esp_task_wdt.h>
 #include <esp_timer.h>
 
-#include <atomic>
 #include <mutex>
 
 #include "app.h"
@@ -67,12 +66,6 @@ TouchTransform g_touchMap;
 uint16_t* g_frame = nullptr;
 Canvas* g_canvas = nullptr;
 
-// Server URL shared with the network tasks; each re-configures its own
-// connection when the generation moves (never touching the other's).
-std::mutex g_serverMu;
-std::string g_server;
-std::atomic<uint32_t> g_serverGen{1};
-
 std::string g_apSsid, g_apPassword;
 
 void appLog(const std::string& s) { log_i("%s", s.c_str()); }
@@ -92,12 +85,6 @@ std::string deviceSuffix() {
   return buf;
 }
 
-void setServer(const std::string& url) {
-  std::lock_guard<std::mutex> l(g_serverMu);
-  g_server = url;
-  g_serverGen++;
-}
-
 // ---- network tasks ---------------------------------------------------------------
 
 struct NetTaskArgs {
@@ -108,26 +95,25 @@ struct NetTaskArgs {
 void netTask(void* p) {
   NetTaskArgs* a = (NetTaskArgs*)p;
   HttpsTransport transport(a->name);
-  uint32_t gen = 0;
+  std::string server;  // what `transport` is configured for
   esp_task_wdt_add(nullptr);
   for (;;) {
     esp_task_wdt_reset();
-    if (gen != g_serverGen.load()) {
-      std::string server;
-      {
-        std::lock_guard<std::mutex> l(g_serverMu);
-        server = g_server;
-        gen = g_serverGen.load();
-      }
-      BaseUrl b = normalizeBaseUrl(server);
-      transport.configure(b.ok ? b.url : std::string(), b.https);
-    }
     HttpRequest req;
     uint32_t timeoutMs = 0;
     bool have;
     {
       std::lock_guard<std::mutex> l(g_mu);
       have = g_app->nextRequest(a->channel, nowMs(), req, timeoutMs);
+    }
+    // The rule: a request only ever goes to the server it was made for. It
+    // carries that server, so a switch from the setup portal at any point here
+    // can't pair a request or token with the other server's connection; the
+    // App drops the answer to a request from before the switch.
+    if (req.server != server) {
+      server = req.server;
+      BaseUrl b = normalizeBaseUrl(server);
+      transport.configure(b.ok ? b.url : std::string(), b.https);
     }
     if (!have) {
       delay(20);
@@ -293,7 +279,6 @@ void setup() {
   if (!b.ok) b = normalizeBaseUrl(TCGD_DEFAULT_SERVER);
   s.server = b.url;
   if (!b.https) log_w("server %s is plain http:// - only for a trusted LAN / development", b.url.c_str());
-  setServer(s.server);
   if (g_apPassword.size() < 8) {
     g_apPassword = randomPassword();
     g_storage.saveApPassword(g_apPassword);
@@ -330,16 +315,17 @@ void setup() {
 }
 
 void loop() {
-  uint64_t now = nowMs();
-
-  // Wi-Fi + the setup portal.
+  // Wi-Fi + the setup portal. Joining from the portal blocks for seconds: read
+  // the clock after it, or messages would have run out before they are drawn.
   bool up = g_wifi.process();
+  uint64_t now = nowMs();
   std::string submitted;
   bool gotServer = g_wifi.takeSubmittedServer(submitted);
   g_wifi.takePortalOpened();
   {
     std::lock_guard<std::mutex> l(g_mu);
     g_app->setWifi(g_wifi.portalActive() ? WifiState::Portal : (up ? WifiState::Up : WifiState::Connecting), now);
+    g_app->setPortalClosable(g_wifi.canClosePortal());
     if (gotServer) {
       BaseUrl b = normalizeBaseUrl(submitted);
       if (b.ok) {
@@ -348,13 +334,11 @@ void loop() {
         log_i("server set to %s", b.url.c_str());
       } else {
         log_w("server URL rejected: %s", b.error.c_str());
+        g_app->serverRejected(b.error, now);
       }
     }
     if (g_app->takePortalRequest()) g_wifi.openPortal();
-  }
-  if (gotServer) {
-    BaseUrl b = normalizeBaseUrl(submitted);
-    if (b.ok) setServer(b.url);
+    if (g_app->takePortalCloseRequest()) g_wifi.closePortal();
   }
 
   pollInputs(now);

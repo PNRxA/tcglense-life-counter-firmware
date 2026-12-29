@@ -115,7 +115,16 @@ void App::begin(const StoredSettings& s, uint64_t nowMs) {
   touch();
 }
 
+void App::serverRejected(const std::string& why, uint64_t nowMs) {
+  if (wifi_ == WifiState::Portal) serverError_ = why;  // stays until corrected or left
+  toast("Server not changed", nowMs);
+}
+
 void App::setServer(const std::string& url, uint64_t nowMs) {
+  if (!serverError_.empty()) {
+    serverError_.clear();
+    touch();
+  }
   if (url == settings_.server) return;
   settings_.server = url;
   credGen_++;
@@ -147,6 +156,7 @@ void App::setWifi(WifiState st, uint64_t nowMs) {
   if (st == wifi_) return;
   WifiState prev = wifi_;
   wifi_ = st;
+  if (st != WifiState::Portal) serverError_.clear();
   if (st == WifiState::Up) {
     everOnline_ = true;
     // Back online: try at once (the backoff counters keep their history).
@@ -163,6 +173,18 @@ void App::setPortalInfo(const std::string& ssid, const std::string& password, co
   portalPassword_ = password;
   portalIp_ = ip;
   touch();
+}
+
+void App::setPortalClosable(bool closable) {
+  if (closable == portalClosable_) return;
+  portalClosable_ = closable;
+  touch();
+}
+
+bool App::takePortalCloseRequest() {
+  bool v = portalCloseRequested_;
+  portalCloseRequested_ = false;
+  return v;
 }
 
 bool App::takePortalRequest() {
@@ -406,13 +428,14 @@ void App::tick(uint64_t nowMs) {
 
 bool App::nextRequest(Channel ch, uint64_t nowMs, HttpRequest& req, uint32_t& timeoutMs) {
   int i = (int)ch;
+  req = HttpRequest();
+  req.server = settings_.server;
   if (wifi_ != WifiState::Up) return false;
   if (out_[i].op != Op::None) return false;
   if (nowMs < gate_[i]) return false;
   if (settings_.server.empty()) return false;
   Outstanding o;
   o.credGen = credGen_;
-  req = HttpRequest();
 
   if (ch == Channel::Poll) {
     if (!pollWanted()) return false;
@@ -780,6 +803,15 @@ void App::onKnob(int steps, uint64_t nowMs) {
 void App::onGesture(const Gesture& g, uint64_t nowMs) {
   if (g.type == GestureType::None) return;
   switch (screen()) {
+    case Screen::WifiSetup:
+      if (isBack(g) && portalClosable_) portalCloseRequested_ = true;
+      break;
+    case Screen::WifiConnecting:
+      if (g.type == GestureType::LongPress) {
+        portalRequested_ = true;
+        log("PORTAL requested");
+      }
+      break;
     case Screen::Pairing:
       if (g.type == GestureType::LongPress) {
         settingsFocus_ = 0;

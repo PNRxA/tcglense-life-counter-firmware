@@ -84,8 +84,22 @@ only.
 
 - **The setup hotspot transmits at reduced power** (8.5 dBm) to go easier on a
   battery, so keep the phone close. Joining your Wi-Fi and normal use run at
-  full power. If the join fails the hotspot stays up for 5 minutes, then the
-  counter tries that Wi-Fi again at full power.
+  full power. If the join fails the hotspot stays up for 5 minutes without
+  retrying, so the settings can be corrected; then (or on *Exit* or a long
+  press) the counter tries that Wi-Fi again at full power.
+- **The setup page only answers on the hotspot**, never on your home network,
+  and WiFiManager's firmware upload, erase and restart pages are blocked
+  everywhere.
+- **Changing Wi-Fi or server later:** Settings → *Wi-Fi & server* opens the
+  hotspot while the current Wi-Fi stays connected; games pause meanwhile. It
+  closes when a new Wi-Fi is joined, when the form is saved with the Wi-Fi
+  fields left empty (server URL only; an unusable URL is shown on the counter
+  and the hotspot stays up), on *Exit* in the setup page, on a long
+  press on the counter, or after 5 minutes. Saving a new Wi-Fi forgets the old
+  one, even if the new one then can't be joined.
+- **Leaving setup** (*Exit* or a long press) with a saved Wi-Fi that is failing
+  goes back to trying it; the hotspot returns after 3 more minutes without a
+  connection. With no Wi-Fi saved the hotspot always stays available.
 - **Knob turns are coalesced per seat.** Turns accumulate; ~700 ms after the
   last detent on a seat (or after 2.5 s of continuous turning, or when the
   run would pass ±1000) the run is frozen into one change with a fresh
@@ -407,8 +421,8 @@ Exactly what ran, on 2026-12-29 (Linux host, PlatformIO 6.2.0; the live API run 
 
 | What | How | Result |
 |---|---|---|
-| Host unit tests | `pio test -e native` — 5 Unity suites over `lib/tcgd_core`: protocol + URLs + backoff, the per-seat sync engine, the App state machine (every status the contract names, both channels, offline, pairing), layout/hit-test for 1..12 seats + knob + gestures + renderer + seat colours, vibration + LED ring logic | **61/61 pass** |
-| Firmware compiles | `pio run -e jc3636k718c -e ws-knob-18` on `platformio/espressif32@8.0.0` (arduino-esp32 3.3.12), GFX Library for Arduino 1.7.0, WiFiManager 2.0.17, ArduinoJson 7.2.1 | **both build**, no warnings in this repo's code. `jc3636k718c`: RAM 52,416 B (16.0 % of 320 KB), flash 1,469,406 B (22.4 % of the 6.25 MB app slot); `ws-knob-18`: the same RAM, flash 1,469,062 B. `-t merged` writes a 1.56 MB full image |
+| Host unit tests | `pio test -e native` — 6 Unity suites over `lib/tcgd_core`: protocol + URLs + backoff, the per-seat sync engine, the App state machine (every status the contract names, both channels, offline, pairing), layout/hit-test for 1..12 seats + knob + gestures + renderer + seat colours, vibration + LED ring logic, when the setup hotspot opens and closes and which requests it answers | **76/76 pass** |
+| Firmware compiles | `pio run -e jc3636k718c -e ws-knob-18` on `platformio/espressif32@8.0.0` (arduino-esp32 3.3.12), GFX Library for Arduino 1.7.0, WiFiManager 2.0.17, ArduinoJson 7.2.1 | **both build**, no warnings in this repo's code. `jc3636k718c`: RAM 52,448 B (16.0 % of 320 KB), flash 1,472,634 B (22.5 % of the 6.25 MB app slot); `ws-knob-18`: the same RAM, flash 1,472,274 B. `-t merged` writes a 1.56 MB full image |
 | Simulator vs mock server | `python3 -m unittest tools/test_tools.py` — 13 scenarios: pairing (incl. rate-limited and expired codes), start + coalesced write, long poll of an app-side change, a lost response retried byte for byte and answered `duplicate`, 503 backoff, finish (both the poll-first and the `409` path), delete, revoke → re-pair, token reuse + picking a listed game, offline replay composing with an app-side change, rendering | **13/13 pass** |
 | Simulator vs the real TCGLense API | `tools/live_e2e.py` against the API built from `PNRxA/tcglense` branch `feat/life-counter-device` at commit `86c2eed` (SQLite, `SEED_DUMMY_DATA=true`, `LIFE_DEVICES_ENABLED=true`, port 18080), signed in as the seeded account | **13/13 steps pass**: pair (code + QR URL, preview, approve, token), the app shows the device online, start a 4-seat Commander game, a −3 turn lands as one `adjust` event, a lost answer is resent with the same `change_id` and answered `duplicate: true` (applied once), an app-side change reaches the device through the long poll in ~0.04 s, device and app deltas compose after an offline spell, a finish seen by the poll drops the buffered change, a write meeting a finished game gets `409 game_finished` → dropped → re-read → results, rematch, delete → back to the list, a game started in the app is listed and opened, unpair → `401` → token wiped → new code |
 | Flash script | `python3 -m unittest tools/test_flash.py` — `scripts/flash.sh --dry-run` paths, checksums, port detection, image-kind checks, constants vs the real build's `flash_args.json` | **14/14 pass** (never run against a device) |
@@ -458,6 +472,13 @@ Do these in order with `pio device monitor` open (USB CDC, 115200).
    a long press on the game list opens Settings.
 9. **Captive portal.** Joining `TCGLense-Life-XXXX` from iOS and Android
    should pop up the setup page; if not, `http://192.168.4.1` must work.
+   Then, online: Settings → *Wi-Fi & server* must keep the hotspot up; check
+   that a long press, *Exit*, a server-only save and a new Wi-Fi each leave it.
+   With the router off, *Exit* must keep the hotspot away for 3 minutes (the
+   screen says "Connecting..." only if the counter hasn't been online since it
+   started, `OFFLINE` otherwise). A wrong password followed by the right one
+   must join. From the home network, `http://<the counter's address>/` must
+   answer 403 while the hotspot is up.
 10. **HTTPS.** Pair against `https://tcglense.com` (or your HTTPS instance);
     the log must show no certificate errors.
 11. **QR code.** Scan the pairing QR with a couple of phones from ~30 cm.
@@ -485,7 +506,7 @@ the assumptions above become facts.
 | Symptom | Things to check |
 |---|---|
 | Screen dark, log running | Backlight polarity (checklist 2), init table (3). |
-| Stuck on "Connecting… to Wi-Fi" | Wrong password or a 5 GHz-only network. After 3 minutes of failing the setup hotspot opens again; or long-press → Settings → *Wi-Fi & server*. |
+| Stuck on "Connecting… to Wi-Fi" | Wrong password or a 5 GHz-only network. After 3 minutes of failing the setup hotspot opens again; or long-press that screen to open it now. |
 | "Getting a pairing code…" forever, `RETRYING` | The server URL (Settings shows it) or the server lacks `LIFE_DEVICES_ENABLED=true` (the routes then 404). |
 | Pairing code rejected in TCGLense | Codes expire after 10 minutes — tap the screen once the countdown says expired for a new one. A printer's pairing page doesn't take life-counter codes. |
 | "This device was removed - pair it again" | The device was unpaired in TCGLense, or the password was reset. Approve the new code. |
@@ -503,7 +524,9 @@ src/                 Arduino glue: board_pins.h (THE pin map), display (ST77916 
 lib/tcgd_core/       pure C++ (no Arduino): protocol, game_sync (coalescing,
                      change_id, retries), app (state machine), layout (1..12
                      seats + hit-test), input (knob, gestures), feedback (what the
-                     motor and LEDs do), canvas + screens (the renderer), backoff, url, font
+                     motor and LEDs do), canvas + screens (the renderer),
+                     portal_policy + portal_guard (when the setup hotspot opens
+                     and closes, which requests it answers), backoff, url, font
 lib/qrcodegen/       Project Nayuki's QR Code generator (C), vendored, MIT
 test/                Unity suites for lib/tcgd_core (pio test -e native)
 tools/               sim/ (lifesim), build_sim.sh, mock_server.py, simdriver.py,

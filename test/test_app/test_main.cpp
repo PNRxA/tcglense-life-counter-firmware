@@ -180,6 +180,59 @@ void test_token_for_other_server_means_pairing() {
   r.expect(Channel::Main, "POST", "/pair");
 }
 
+void test_request_carries_its_server_across_a_switch() {
+  const std::string kNew = "https://new.example";
+  Rig r;
+  r.openGame42();
+  // Both channels have a request for the old server under way at the switch:
+  // they name that server, so its token can't end up at the new one.
+  HttpRequest poll = r.expect(Channel::Poll, "GET", "/games/42?since=v1&wait=25");
+  r.app.onKnob(-1, r.now);
+  r.tick(700);
+  HttpRequest write = r.expect(Channel::Main, "POST", "/games/42/players/101/life");
+  r.app.setServer(kNew, r.now);
+  for (const HttpRequest& q : {poll, write}) {
+    TEST_ASSERT_EQUAL_STRING(kServer.c_str(), q.server.c_str());
+    TEST_ASSERT_EQUAL_STRING(kToken.c_str(), q.bearer.c_str());
+  }
+  // With nothing to send, the transport still learns to drop the old server.
+  HttpRequest idle;
+  TEST_ASSERT_FALSE(r.next(Channel::Poll, idle));
+  TEST_ASSERT_EQUAL_STRING(kNew.c_str(), idle.server.c_str());
+  // The late answers do nothing - not even a 401 or a pairing code.
+  r.answer(Channel::Poll, 401);
+  r.answer(Channel::Main, 200, lifeOk(gameJson(42, "v2", {39, 40, 40, 40})));
+  TEST_ASSERT_EQUAL(0, (int)r.app.openGameId());
+  TEST_ASSERT_EQUAL(0, r.storage.clears);
+  HttpRequest pair = r.expect(Channel::Main, "POST", "/pair");
+  TEST_ASSERT_EQUAL_STRING(kNew.c_str(), pair.server.c_str());
+  TEST_ASSERT_EQUAL_STRING("", pair.bearer.c_str());
+  // Switching back while that is under way: the new server's code is dropped.
+  r.app.setServer(kServer, r.now);
+  r.answer(Channel::Main, 200, pairJson());
+  TEST_ASSERT_FALSE(r.app.havePairing());
+  TEST_ASSERT_EQUAL_STRING(kServer.c_str(), r.expect(Channel::Main, "POST", "/pair").server.c_str());
+}
+
+void test_rejected_server_is_shown_until_corrected() {
+  Rig r;
+  r.app.setWifi(WifiState::Portal, r.now);
+  r.app.serverRejected("URL has no host", r.now);
+  TEST_ASSERT_EQUAL_STRING("URL has no host", r.app.serverError().c_str());
+  r.tick(60000);
+  TEST_ASSERT_EQUAL_STRING("URL has no host", r.app.serverError().c_str());
+  r.app.setServer(kServer, r.now);  // corrected, even to the same server
+  TEST_ASSERT_EQUAL_STRING("", r.app.serverError().c_str());
+  r.app.serverRejected("bad port", r.now);
+  r.app.setWifi(WifiState::Up, r.now);
+  TEST_ASSERT_EQUAL_STRING("", r.app.serverError().c_str());
+  // Saved together with a Wi-Fi that joined: a short message, nothing left over.
+  r.app.serverRejected("bad port", r.now);
+  TEST_ASSERT_EQUAL_STRING("Server not changed", r.app.message(r.now).c_str());
+  TEST_ASSERT_EQUAL_STRING("", r.app.serverError().c_str());
+  TEST_ASSERT_TRUE(r.app.paired());
+}
+
 void test_wifi_screens_and_no_requests_offline() {
   FakeStorage st;
   FakeRng rng;
@@ -188,6 +241,13 @@ void test_wifi_screens_and_no_requests_offline() {
   s.server = kServer;
   app.begin(s, 0);
   TEST_ASSERT_TRUE(app.screen() == Screen::WifiConnecting);
+  Gesture hold;
+  hold.type = GestureType::Tap;
+  app.onGesture(hold, 0);
+  TEST_ASSERT_FALSE(app.takePortalRequest());
+  hold.type = GestureType::LongPress;  // no need to wait for it to fail
+  app.onGesture(hold, 0);
+  TEST_ASSERT_TRUE(app.takePortalRequest());
   app.setWifi(WifiState::Portal, 0);
   TEST_ASSERT_TRUE(app.screen() == Screen::WifiSetup);
   HttpRequest q;
@@ -468,6 +528,19 @@ void test_back_keeps_draining_and_settings() {
   r.tap(180, 170);
   TEST_ASSERT_TRUE(r.app.takePortalRequest());
   TEST_ASSERT_FALSE(r.app.takePortalRequest());
+  // The setup screen shows over a working Wi-Fi, and holding leaves it when
+  // there is a saved Wi-Fi to go back to.
+  r.app.setWifi(WifiState::Portal, r.now);
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::WifiSetup);
+  r.gesture(GestureType::LongPress);
+  TEST_ASSERT_FALSE(r.app.takePortalCloseRequest());
+  r.app.setPortalClosable(true);
+  r.gesture(GestureType::LongPress);
+  TEST_ASSERT_TRUE(r.app.takePortalCloseRequest());
+  TEST_ASSERT_FALSE(r.app.takePortalCloseRequest());
+  r.app.setPortalClosable(false);
+  r.app.setWifi(WifiState::Up, r.now);
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Picker);
   r.gesture(GestureType::LongPress);
   r.app.onKnob(1, r.now);  // "Forget pairing"
   r.tap(180, 220);
@@ -493,6 +566,8 @@ int main(int, char**) {
   RUN_TEST(test_pairing_errors_back_off);
   RUN_TEST(test_token_for_other_server_means_pairing);
   RUN_TEST(test_wifi_screens_and_no_requests_offline);
+  RUN_TEST(test_request_carries_its_server_across_a_switch);
+  RUN_TEST(test_rejected_server_is_shown_until_corrected);
   RUN_TEST(test_open_game_turn_write_and_poll);
   RUN_TEST(test_writes_are_spaced_and_main_is_separate_from_poll);
   RUN_TEST(test_finished_by_poll_and_409);

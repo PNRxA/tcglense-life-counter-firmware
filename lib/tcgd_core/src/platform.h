@@ -11,6 +11,9 @@
 namespace tcgd {
 
 struct HttpRequest {
+  // The base URL this request (and its bearer) is for. A transport must be on
+  // this server before it sends: the server can change at any moment.
+  std::string server;
   const char* method = "GET";  // "GET" or "POST"
   std::string path;            // relative to {server}/api/life-devices/device
   std::string body;            // JSON (POST only)

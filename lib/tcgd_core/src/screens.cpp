@@ -63,6 +63,7 @@ void toast(const App& app, uint64_t nowMs, Canvas& c, int y = 318) {
 }
 
 void wifiSetup(const App& app, Canvas& c) {
+  if (app.portalClosable()) text(c, 44, "Hold: back", 1, color::kDim);
   text(c, 70, "Wi-Fi setup", 2, color::kAccent);
   text(c, 110, "Join this Wi-Fi:", 1, color::kDim);
   text(c, 135, app.portalSsid().empty() ? std::string("(starting...)") : app.portalSsid(), 2, color::kText);
@@ -71,6 +72,11 @@ void wifiSetup(const App& app, Canvas& c) {
   text(c, 232, "A setup page opens. If not,", 1, color::kDim);
   text(c, 248, "browse to " + (app.portalIp().empty() ? std::string("192.168.4.1") : app.portalIp()), 1,
        color::kDim);
+  if (!app.serverError().empty()) {
+    text(c, 272, "Server not changed:", 1, color::kWarn);
+    text(c, 288, app.serverError(), 1, color::kWarn);
+    return;
+  }
   text(c, 272, "Pick your Wi-Fi, check the", 1, color::kDim);
   text(c, 288, "TCGLense server URL, save.", 1, color::kDim);
 }
@@ -80,6 +86,7 @@ void wifiConnecting(const App& app, uint64_t nowMs, Canvas& c) {
   text(c, 150, "Connecting" + std::string(dots, '.'), 2, color::kText);
   text(c, 190, "to Wi-Fi", 2, color::kDim);
   text(c, 240, hostOf(app.server()), 1, color::kDim);
+  text(c, 300, "Hold: Wi-Fi setup", 1, color::kDim);
 }
 
 void pairing(const App& app, uint64_t nowMs, Canvas& c) {

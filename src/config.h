@@ -15,7 +15,7 @@
 #define WIFI_RETRY_BEFORE_PORTAL_MS (3UL * 60UL * 1000UL)  // saved Wi-Fi failing this long -> open the portal
 #endif
 #ifndef WIFI_PORTAL_TIMEOUT_S
-#define WIFI_PORTAL_TIMEOUT_S 300  // a portal opened for a failing saved network closes after this
+#define WIFI_PORTAL_TIMEOUT_S 300  // the setup portal closes after this when there is a saved network to go back to
 #endif
 #ifndef WIFI_PORTAL_TX_POWER
 #define WIFI_PORTAL_TX_POWER 34  // setup hotspot, in 0.25 dBm (34 = 8.5 dBm): the phone is next to it, and a battery sags less

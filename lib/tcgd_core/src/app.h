@@ -94,6 +94,7 @@ class App {
   // ---- network ----------------------------------------------------------------
   // The next request for a channel, or false (nothing to do / gated / one
   // already outstanding on that channel).
+  // `out.server` is filled in either way.
   bool nextRequest(Channel ch, uint64_t nowMs, HttpRequest& out, uint32_t& timeoutMs);
   // The answer to the outstanding request of `ch`.
   void onResponse(Channel ch, const HttpResponse& resp, uint64_t nowMs);
@@ -101,6 +102,14 @@ class App {
   // ---- platform hooks -----------------------------------------------------------
   // The settings screen asked for the Wi-Fi/server portal.
   bool takePortalRequest();
+  // The setup screen can be left on the device (there is a saved Wi-Fi to go
+  // back to), and the user did.
+  void setPortalClosable(bool closable);
+  bool portalClosable() const { return portalClosable_; }
+  bool takePortalCloseRequest();
+  // The setup form had a server URL we can't use; the old one stays.
+  void serverRejected(const std::string& why, uint64_t nowMs);
+  const std::string& serverError() const { return serverError_; }  // for the setup screen
 
   // ---- state for rendering / tests ---------------------------------------------
   uint32_t revision() const { return revision_; }  // bumps on any visible change
@@ -208,6 +217,9 @@ class App {
   uint32_t credGen_ = 1;
   WifiState wifi_ = WifiState::Connecting;
   bool everOnline_ = false;
+  bool portalClosable_ = false;
+  bool portalCloseRequested_ = false;
+  std::string serverError_;
   std::string portalSsid_, portalPassword_, portalIp_;
   bool portalRequested_ = false;
 
