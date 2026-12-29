@@ -5,12 +5,44 @@
 #include <esp_wifi.h>
 
 #include "config.h"
+#include "portal_guard.h"
 #include "url.h"
 
 namespace tcgd {
 
 namespace {
 uint64_t nowMs() { return (uint64_t)(esp_timer_get_time() / 1000); }
+
+uint32_t v4(const IPAddress& a) { return a.type() == IPv4 ? (uint32_t)a : 0; }
+
+// First in the server's handler list, and the server uses the first handler
+// that can handle a request for its body and uploads too: what this one takes
+// never reaches a WiFiManager page. canUpload() stays false: uploads are dropped.
+class PortalGuard : public RequestHandler {
+ public:
+  bool canHandle(WebServer& s, HTTPMethod, const String& uri) override {
+    return access(s, uri) != PortalAccess::Allow;
+  }
+  bool handle(WebServer& s, HTTPMethod, const String& uri) override {
+    if (access(s, uri) == PortalAccess::Redirect) {
+      s.sendHeader("Location", "http://" + WiFi.softAPIP().toString() + "/", true);
+      s.send(302, "text/plain", "Setup page: /");
+    } else {
+      s.send(403, "text/plain", "Forbidden");
+    }
+    return true;
+  }
+
+ private:
+  static PortalAccess access(WebServer& s, const String& uri) {
+    PortalPeer p;
+    p.local = v4(s.client().localIP());
+    p.remote = v4(s.client().remoteIP());
+    p.hotspot = v4(WiFi.softAPIP());
+    p.netmask = v4(WiFi.softAPSubnetMask());
+    return portalAccess(p, uri.c_str());
+  }
+};
 }  // namespace
 
 void WifiSetup::setPortalPower(bool low) {
@@ -25,6 +57,16 @@ void WifiSetup::setPortalPower(bool low) {
   esp_err_t err = esp_wifi_set_max_tx_power(want);
   if (err != ESP_OK) log_w("set transmit power %d: %s", want, esp_err_to_name(err));
   else log_i("transmit power %.2f dBm", want / 4.0f);
+}
+
+void WifiSetup::stopStation() {
+  if (WiFi.getMode() & WIFI_STA) WiFi.enableSTA(false);
+}
+
+bool WifiSetup::readSaved() {
+  wifi_config_t c = {};
+  if (esp_wifi_get_config(WIFI_IF_STA, &c) == ESP_OK) saved_ = c.sta.ssid[0] != 0;
+  return saved_;
 }
 
 void WifiSetup::startPortal() {
@@ -60,17 +102,26 @@ void WifiSetup::begin(const std::string& apSsid, const std::string& apPassword, 
   wm_.setAPCallback([this](WiFiManager*) {
     portalOpened_ = true;
   });
+  // Runs before WiFiManager adds its pages to the new server, which
+  // owns the handler.
+  wm_.setWebServerCallback([this]() { wm_.server->addHandler(new PortalGuard()); });
   // The form was saved. With a Wi-Fi (or a new password for the saved one):
   // join it at full power - WiFiManager connects ~2 s after this callback,
   // still inside wm_.process(). Otherwise only the server URL was changed.
+  // Stop the station first: while it is connecting the driver refuses a new
+  // configuration, and WiFiManager would take the state left by the old
+  // network or an earlier attempt for the result of the new one.
   wm_.setPreSaveConfigCallback([this]() {
-    bool join = wm_.server->arg("s") != "" || (wm_.server->arg("p") != "" && wm_.getWiFiIsSaved());
+    bool join = wm_.server->arg("s") != "" || (wm_.server->arg("p") != "" && readSaved());
     save_ = join ? PortalPolicy::Save::Join : PortalPolicy::Save::ServerOnly;
-    if (join) setPortalPower(false);
+    if (join) {
+      stopStation();
+      setPortalPower(false);
+    }
   });
   wm_.setSaveParamsCallback([this]() { serverSubmitted_ = true; });
 
-  bool saved = wm_.getWiFiIsSaved();
+  bool saved = readSaved();
   policy_.begin(saved, nowMs());
   if (!saved) {
     // First boot: straight to the portal (non-blocking; process() serves it).
@@ -93,9 +144,16 @@ bool WifiSetup::process() {
   PortalPolicy::Input in;
   in.active = wm_.getConfigPortalActive();
   in.up = WiFi.status() == WL_CONNECTED;
-  in.saved = in.up || wm_.getWiFiIsSaved();
+  in.saved = in.up || readSaved();
   in.save = save_;
   save_ = PortalPolicy::Save::None;
+  if (in.save == PortalPolicy::Save::ServerOnly && !normalizeBaseUrl(server_->getValue()).ok)
+    in.save = PortalPolicy::Save::Rejected;
+  // A failed join, or the Wi-Fi dropped under an open portal: no retries while
+  // the portal is up. They would run at low power, disturb the hotspot and the
+  // scan, and block new settings. Closing the portal reconnects.
+  if (in.active && !in.up && (wasUp_ || in.save == PortalPolicy::Save::Join)) stopStation();
+  wasUp_ = in.up;
   PortalPolicy::Action a = policy_.update(in, nowMs());
   if (a.close) wm_.stopConfigPortal();
   if (a.open) startPortal();

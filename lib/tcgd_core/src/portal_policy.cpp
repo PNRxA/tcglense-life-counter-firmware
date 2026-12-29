@@ -18,10 +18,11 @@ bool PortalPolicy::shouldClose(const Input& in, uint64_t nowMs) {
     reason_ = Reason::FailingWifi;
     openedAt_ = nowMs;
   }
+  if (in.save == Save::Rejected) openedAt_ = nowMs;  // time to correct it
   if (in.up) {
     // A portal the user asked for stays open on top of a working Wi-Fi until
     // the form is saved; any other one is only there for lack of Wi-Fi.
-    if (reason_ != Reason::Requested || in.save != Save::None) return true;
+    if (reason_ != Reason::Requested || in.save == Save::Join || in.save == Save::ServerOnly) return true;
   }
   if (!in.saved) return false;  // nothing to go back to
   return closeRequested_ || in.save == Save::ServerOnly || nowMs - openedAt_ > cfg_.portalTimeoutMs;

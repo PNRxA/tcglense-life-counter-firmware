@@ -94,6 +94,7 @@ class App {
   // ---- network ----------------------------------------------------------------
   // The next request for a channel, or false (nothing to do / gated / one
   // already outstanding on that channel).
+  // `out.server` is filled in either way.
   bool nextRequest(Channel ch, uint64_t nowMs, HttpRequest& out, uint32_t& timeoutMs);
   // The answer to the outstanding request of `ch`.
   void onResponse(Channel ch, const HttpResponse& resp, uint64_t nowMs);
@@ -106,6 +107,9 @@ class App {
   void setPortalClosable(bool closable);
   bool portalClosable() const { return portalClosable_; }
   bool takePortalCloseRequest();
+  // The setup form had a server URL we can't use; the old one stays.
+  void serverRejected(const std::string& why, uint64_t nowMs);
+  const std::string& serverError() const { return serverError_; }  // for the setup screen
 
   // ---- state for rendering / tests ---------------------------------------------
   uint32_t revision() const { return revision_; }  // bumps on any visible change
@@ -215,6 +219,7 @@ class App {
   bool everOnline_ = false;
   bool portalClosable_ = false;
   bool portalCloseRequested_ = false;
+  std::string serverError_;
   std::string portalSsid_, portalPassword_, portalIp_;
   bool portalRequested_ = false;
 

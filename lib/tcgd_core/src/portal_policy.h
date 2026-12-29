@@ -13,7 +13,8 @@ class PortalPolicy {
     uint64_t portalTimeoutMs = 300000;      // a portal closes after this, if there is Wi-Fi to go back to
   };
   // What the portal's form was used for since the last update.
-  enum class Save { None, Join, ServerOnly };
+  // Rejected: only a server URL, and an unusable one.
+  enum class Save { None, Join, ServerOnly, Rejected };
   struct Input {
     bool active = false;  // the hotspot is up (WiFiManager closes it itself on "Exit" and after a join)
     bool up = false;      // Wi-Fi (station) is connected

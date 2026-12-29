@@ -1,6 +1,9 @@
 // Host tests: when the Wi-Fi setup hotspot opens and closes.
 #include <unity.h>
 
+#include <initializer_list>
+
+#include "portal_guard.h"
 #include "portal_policy.h"
 
 using namespace tcgd;
@@ -197,13 +200,72 @@ void test_failed_join_leaves_time_then_retries() {
     TEST_ASSERT_FALSE(r.active);
     TEST_ASSERT_EQUAL(1, r.reconnects);
   }
-  // It answers after all (the station keeps trying): done.
+  // Connected after all: done.
   Rig late(true);
   late.requestOnline();
   late.up = false;
   late.step(10, Save::Join);
   late.online();
   TEST_ASSERT_FALSE(late.active);
+}
+
+void test_drop_after_long_uptime_waits_the_full_time() {
+  Rig r(true);
+  r.online();
+  r.step(10 * kRetry);
+  r.up = false;
+  r.step(10);
+  TEST_ASSERT_FALSE(r.active);
+  r.step(kRetry - 10);
+  TEST_ASSERT_FALSE(r.active);
+  r.step(1);
+  TEST_ASSERT_TRUE(r.active);
+}
+
+void test_rejected_server_stays_open() {
+  for (int online = 0; online < 2; online++) {
+    Rig r(true);
+    if (online) {
+      r.requestOnline();
+    } else {
+      r.fail();
+    }
+    r.step(kTimeout - 10);
+    r.step(10, Save::Rejected);
+    TEST_ASSERT_TRUE(r.active);
+    r.step(kTimeout);  // counted from the rejection
+    TEST_ASSERT_TRUE(r.active);
+    r.step(10, Save::ServerOnly);
+    TEST_ASSERT_FALSE(r.active);
+  }
+}
+
+void test_guard() {
+  auto ip = [](uint32_t a, uint32_t b, uint32_t c, uint32_t d) { return d << 24 | c << 16 | b << 8 | a; };
+  PortalPeer ap;
+  ap.local = ap.hotspot = ip(192, 168, 4, 1);
+  ap.remote = ip(192, 168, 4, 2);
+  ap.netmask = ip(255, 255, 255, 0);
+  for (const char* p : {"/", "/wifi", "/wifisave", "/info", "/exit"})
+    TEST_ASSERT_TRUE(portalAccess(ap, p) == PortalAccess::Allow);
+  // WiFiManager's other pages, spelling variants and captive portal probes.
+  for (const char* p : {"/update", "/u", "/erase", "/restart", "/close", "/param", "/paramsave", "/status", "/0wifi",
+                        "/update/", "/UPDATE", "/%75pdate", "//update", "/wifi/", "/wifi/../update", "",
+                        "http://192.168.4.1/update", "/generate_204", "/hotspot-detect.html"})
+    TEST_ASSERT_TRUE_MESSAGE(portalAccess(ap, p) == PortalAccess::Redirect, p);
+  // Not the hotspot, whatever the page: our home-network address; the hotspot
+  // address reached from the home network; anything unknown.
+  PortalPeer lan = ap, routed = ap, noLocal = ap, noRemote = ap, noAp = ap, noMask = ap;
+  lan.local = ip(192, 168, 1, 50);
+  lan.remote = ip(192, 168, 1, 7);
+  routed.remote = ip(192, 168, 1, 7);
+  noLocal.local = 0;
+  noRemote.remote = 0;
+  noAp.hotspot = noAp.local = 0;
+  noMask.netmask = 0;
+  for (const PortalPeer& p : {lan, routed, noLocal, noRemote, noAp, noMask, PortalPeer()})
+    for (const char* path : {"/", "/wifisave", "/u", "/x"})
+      TEST_ASSERT_TRUE(portalAccess(p, path) == PortalAccess::Refuse);
 }
 
 void test_stale_requests_are_dropped() {
@@ -231,5 +293,8 @@ int main(int, char**) {
   RUN_TEST(test_requested_while_offline);
   RUN_TEST(test_failed_join_leaves_time_then_retries);
   RUN_TEST(test_stale_requests_are_dropped);
+  RUN_TEST(test_drop_after_long_uptime_waits_the_full_time);
+  RUN_TEST(test_rejected_server_stays_open);
+  RUN_TEST(test_guard);
   return UNITY_END();
 }
