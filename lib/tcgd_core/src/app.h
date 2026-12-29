@@ -73,7 +73,7 @@ int stepLife(int life, int steps);
 
 // The rows of the settings screen, top to bottom.
 enum class SettingsRow { Wifi, LedBrightness, Forget, Back };
-constexpr int kLedBrightnessStep = 10;  // percent per detent
+constexpr int kLedBrightnessStep = 5;   // percent per detent
 
 struct LogLine {
   std::string text;
@@ -257,7 +257,7 @@ class App {
   StartRequest start_;
   int settingsFocus_ = 0;
   bool editBrightness_ = false;  // the knob changes settings_.ledBrightness, not saved yet
-  int savedBrightness_ = 100;
+  int savedBrightness_ = kLedBrightnessDefault;
   uint64_t editUntil_ = 0;
 
   std::vector<std::unique_ptr<GameSync>> syncs_;

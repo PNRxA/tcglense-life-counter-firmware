@@ -11,7 +11,11 @@
 //  * a frozen change is resent with the IDENTICAL body until the server
 //    answers 200 (applied or duplicate) or refuses it (404/409/422);
 //  * a frozen change whose first send is more than 12 h old is dropped unsent;
-//  * what is shown is the server's total + every unsent/in-flight delta.
+//  * what is shown is the server's total + every unsent/in-flight delta;
+//  * while a change has been sent but not answered, nobody here knows whether
+//    a total the server reports for that seat includes it. Such a total is not
+//    taken: the seat stays at the last one known to be without the change (or
+//    it would count twice) until the change's own answer settles it.
 //
 // Pure: no I/O, no clock reads. Seats are keyed by the server's player id, so
 // a seat reordered in the app keeps its buffer.
@@ -80,12 +84,14 @@ class GameSync {
   long long gameId() const { return gameId_; }
   bool hasGame() const { return hasGame_; }
   const DeviceGame& game() const { return game_; }
-  // Bumped on every adopt(): a poll sent before a later adopt is stale.
+  // Bumped whenever game() moves on: a poll sent before a later adopt is stale.
   uint32_t epoch() const { return epoch_; }
 
   // Take a game read from any source (list, read, poll, write answer).
   // Buffers for seats that are no longer in the game are dropped; a finished
   // game drops everything buffered (the server would refuse it with 409).
+  // Seats with a sent, unanswered change keep their total; everything else,
+  // the version included, is taken, so a long poll can wait for what's next.
   void adopt(const DeviceGame& g);
 
   // A knob turn on one seat. False when it can't be taken: no game yet, the

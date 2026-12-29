@@ -300,7 +300,11 @@ void App::drainNotices(GameSync& s, uint64_t nowMs) {
         " player=" + std::to_string(n.playerId) + " delta=" + std::to_string(n.delta) +
         (n.code.empty() ? "" : " code=" + n.code));
     switch (n.kind) {
-      case SyncNotice::Kind::DroppedStale: toast("An unsent change (12 h old) was dropped", nowMs); break;
+      case SyncNotice::Kind::DroppedStale:
+        toast("An unsent change (12 h old) was dropped", nowMs);
+        // It may have landed, and the seat was held at its old total.
+        if (s.gameId() == openGameId_) needRead_ = true;
+        break;
       case SyncNotice::Kind::DroppedRejected: toast("The server refused a change", nowMs); break;
       case SyncNotice::Kind::DroppedGame: toast("Unsent changes were dropped", nowMs); break;
       case SyncNotice::Kind::DroppedFinished: toast("Game over - unsent changes dropped", nowMs); break;

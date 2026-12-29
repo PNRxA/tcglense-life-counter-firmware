@@ -65,7 +65,7 @@ amplifier is switched off at boot).
    (game → list, new game → list). On the game list (and the pairing screen)
    a long press opens **Settings**: re-open the Wi-Fi/server setup portal, LED
    brightness (boards with a ring), forget the pairing, back. To change the
-   brightness tap it, turn the knob (0–100 % in steps of 10, 0 is off) and tap
+   brightness tap it, turn the knob (0–100 % in steps of 5, 0 is off) and tap
    again.
 
 The firmware version is at the bottom of every screen except the life counters.
@@ -79,7 +79,8 @@ detent only wakes it.
 **Feel and light.** Each detent that changes something clicks, a tap ticks
 lightly, going back double-clicks and a finished game buzzes. Vibration
 follows the backlight. On the game screen the LED ring stays lit in the
-selected seat's colour at the brightness set in Settings, 100 % unless changed.
+selected seat's colour at the brightness set in Settings, 25 % unless
+changed; blinks and warnings use the same brightness.
 It doesn't dim with the backlight and goes dark only when the backlight turns
 off. When that seat's life changes, on the counter or in the app, the whole
 ring blinks: dark, **red for down or green for up**, dark, then the seat's
@@ -94,9 +95,9 @@ switch either off. The Waveshare build has vibration only.
 
 100 % is a deliberate limit, not all the LEDs can do: each LED gets one colour
 channel's worth of power, so a pure colour runs at full duty and a mixed one
-shares it. For 13 LEDs that is at most ~273 mA by calculation; all channels on
-would be about three times that. The ring runs off the battery rail, whose
-capacity isn't documented. A lower brightness makes the battery last longer.
+shares it. For 13 LEDs that is at most ~273 mA by calculation (~78 mA at the
+default 25 %); all channels fully on would be about three times the 273. The
+ring runs off the battery rail, whose capacity isn't documented. A lower brightness makes the battery last longer.
 
 ### Behaviour worth knowing
 
@@ -195,9 +196,12 @@ The firmware takes the conservative reading wherever the contract is silent:
   re-reads the game.
 - Besides the ~700 ms quiet period, a run is also frozen after **2.5 s of
   continuous turning**, so a long spin shows up in the app while it happens.
-- The staleness rule covers a write adopted *after* a poll was sent; a poll
-  answer that lands while a write is still in flight is adopted, so the screen
-  can briefly count that delta twice until the write's own answer arrives.
+- **A change that was sent but not answered** may or may not be in the totals
+  the server reports meanwhile (the long poll often answers before the write
+  does). So its seat stays at the last total known to be without it, plus the
+  change; the other seats, the version and a finished game are taken at once.
+  The change's own answer (or a re-read, if it is refused or expires) settles
+  the seat. Until then an app-side change to that same seat isn't shown.
 - **Starting a game** is retried only after a `429` (refused before it ran);
   a timeout or `5xx` is never resent — the device goes back to the list. A
   rematch answered `404` goes back to the list too.
@@ -348,8 +352,8 @@ Waveshare is the JC3636K**5**18, **not** the K718: don't mix the pin maps.
 - the CA bundle with ESP-IDF 5.5's `esp_crt_bundle` (same format as 4.4 by
   every source read, but never handshaken on the device);
 - LED ring: colour order, count, 3.3 V data against a battery-rail supply (stray
-  flashes), and the current (at most ~273 mA by calculation at
-  100 % brightness), including whether the battery rail holds up;
+  flashes), and the current (by calculation at most ~78 mA at the default
+  25 % brightness and ~273 mA at 100 %), including whether the battery rail holds up;
 - vibration: strength and crispness (the motor's rated voltage and resonant
   frequency are not documented);
 - the captive portal on iOS/Android; Wi-Fi reconnect behaviour;
@@ -440,8 +444,8 @@ Exactly what ran, on 2026-12-29 (Linux host, PlatformIO 6.2.0; the live API run 
 
 | What | How | Result |
 |---|---|---|
-| Host unit tests | `pio test -e native` — 6 Unity suites over `lib/tcgd_core`: protocol + URLs + backoff, the per-seat sync engine, the App state machine (every status the contract names, both channels, offline, pairing), layout/hit-test for 1..12 seats + knob + gestures + renderer + seat colours, vibration + LED ring logic (including the flash-rate limit), the LED brightness setting, the version on every screen, when the setup hotspot opens and closes and which requests it answers | **88/88 pass** |
-| Firmware compiles | `pio run -e jc3636k718c -e ws-knob-18` on `platformio/espressif32@8.0.0` (arduino-esp32 3.3.12), GFX Library for Arduino 1.7.0, WiFiManager 2.0.17, ArduinoJson 7.2.1 | **both build**, no warnings in this repo's code. `jc3636k718c`: RAM 52,496 B (16.0 % of 320 KB), flash 1,477,310 B (22.5 % of the 6.25 MB app slot); `ws-knob-18`: the same RAM, flash 1,476,958 B. `-t merged` writes a 1.56 MB full image |
+| Host unit tests | `pio test -e native` — 6 Unity suites over `lib/tcgd_core`: protocol + URLs + backoff, the per-seat sync engine, the App state machine (every status the contract names, both channels, offline, pairing), layout/hit-test for 1..12 seats + knob + gestures + renderer + seat colours, vibration + LED ring logic (including the flash-rate limit), the LED brightness setting, the version on every screen, when the setup hotspot opens and closes and which requests it answers | **92/92 pass** |
+| Firmware compiles | `pio run -e jc3636k718c -e ws-knob-18` on `platformio/espressif32@8.0.0` (arduino-esp32 3.3.12), GFX Library for Arduino 1.7.0, WiFiManager 2.0.17, ArduinoJson 7.2.1 | **both build**, no warnings in this repo's code. `jc3636k718c`: RAM 52,496 B (16.0 % of 320 KB), flash 1,477,986 B (22.6 % of the 6.25 MB app slot); `ws-knob-18`: the same RAM, flash 1,477,634 B. `-t merged` writes a 1.56 MB full image |
 | Simulator vs mock server | `python3 -m unittest tools/test_tools.py` — 14 scenarios: pairing (incl. rate-limited and expired codes), start + coalesced write, long poll of an app-side change, a lost response retried byte for byte and answered `duplicate`, 503 backoff, finish (both the poll-first and the `409` path), delete, revoke → re-pair, token reuse + picking a listed game, LED brightness kept across unpairing and a restart, offline replay composing with an app-side change, rendering | **14/14 pass** |
 | Simulator vs the real TCGLense API | `tools/live_e2e.py` against the API built from `PNRxA/tcglense` branch `feat/life-counter-device` at commit `86c2eed` (SQLite, `SEED_DUMMY_DATA=true`, `LIFE_DEVICES_ENABLED=true`, port 18080), signed in as the seeded account | **13/13 steps pass**: pair (code + QR URL, preview, approve, token), the app shows the device online, start a 4-seat Commander game, a −3 turn lands as one `adjust` event, a lost answer is resent with the same `change_id` and answered `duplicate: true` (applied once), an app-side change reaches the device through the long poll in ~0.04 s, device and app deltas compose after an offline spell, a finish seen by the poll drops the buffered change, a write meeting a finished game gets `409 game_finished` → dropped → re-read → results, rematch, delete → back to the list, a game started in the app is listed and opened, unpair → `401` → token wiped → new code |
 | Flash script | `python3 -m unittest tools/test_flash.py` — `scripts/flash.sh --dry-run` paths, checksums, port detection, image-kind checks, constants vs the real build's `flash_args.json` | **14/14 pass** (never run against a device) |

@@ -172,7 +172,7 @@ class EndToEnd(unittest.TestCase):
             s.cmd(c)
         self.assertNotIn("led_brightness", open(self.state_file).read())  # only when done
         s.cmd("tap 180 180")
-        s.next_line("LED brightness=60", 5)
+        s.next_line("LED brightness=5", 5)
         s.cmd("back")
         m.post("/mock/revoke")
         s.next_line("UNAUTHORIZED", 30)
@@ -183,7 +183,7 @@ class EndToEnd(unittest.TestCase):
         self.addCleanup(s2.close)
         s2.next_line("GAMES", 15)
         s2.cmd("state")
-        self.assertEqual(fields(s2.next_line("STATE", 5))["led"], "60")
+        self.assertEqual(fields(s2.next_line("STATE", 5))["led"], "5")
 
     def test_token_is_reused_and_games_listed(self):
         m, s, gid = self.paired_in_game()

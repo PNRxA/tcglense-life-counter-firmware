@@ -1,6 +1,7 @@
 #include "game_sync.h"
 
 #include <cstdio>
+#include <utility>
 
 #include "backoff.h"
 
@@ -66,9 +67,18 @@ void GameSync::prune() {
 }
 
 void GameSync::adopt(const DeviceGame& g) {
+  DeviceGame old;
+  std::swap(old, game_);
   game_ = g;
-  hasGame_ = true;
   epoch_++;
+  if (hasGame_ && !g.finished()) {
+    for (const auto& s : seats_) {
+      if (!s.frozen || s.firstSentMs == 0) continue;
+      int was = old.seatIndexOf(s.playerId), is = game_.seatIndexOf(s.playerId);
+      if (was >= 0 && is >= 0) game_.players[is].life = old.players[was].life;
+    }
+  }
+  hasGame_ = true;
   if (g.finished()) {
     dropAll(SyncNotice::Kind::DroppedFinished);
     return;
@@ -177,6 +187,7 @@ WriteVerdict GameSync::onWriteResponse(const WriteRequest& req, const HttpRespon
   WriteVerdict v;
   HttpOutcome o = classifyStatus(resp.status);
   if (o == HttpOutcome::Ok && resp.status == 200) {
+    int delta = mine ? s->frozenDelta : 0;
     if (mine) {
       s->frozen = false;
       s->frozenDelta = 0;
@@ -187,6 +198,11 @@ WriteVerdict GameSync::onWriteResponse(const WriteRequest& req, const HttpRespon
       adopt(r.game);
       v = WriteVerdict::Applied;
     } else {
+      // It counts even if we can't read the new total: move ours by as much
+      // until the game has been read again.
+      int i = hasGame_ ? game_.seatIndexOf(req.playerId) : -1;
+      if (i >= 0) game_.players[i].life = clampInt((long long)game_.players[i].life + delta, kLifeMin, kLifeMax);
+      epoch_++;
       v = WriteVerdict::AppliedNoGame;
     }
   } else if (o == HttpOutcome::Unauthorized) {

@@ -7,6 +7,8 @@
 #include <vector>
 
 #include "app.h"
+#include "canvas.h"
+#include "feedback.h"
 #include "fixtures.h"
 #include "url.h"
 
@@ -31,7 +33,7 @@ struct Rig {
     c.ledRing = ring;
     return c;
   }
-  Rig(bool paired = true, bool ring = false, int led = 100)
+  Rig(bool paired = true, bool ring = false, int led = kLedBrightnessDefault)
       : app(config(ring), storage, rng, [this](const std::string& s) { logs.push_back(s); }) {
     StoredSettings s;
     s.server = kServer;
@@ -421,6 +423,163 @@ void test_answer_from_old_credential_is_ignored() {
   TEST_ASSERT_TRUE(r.app.screen() == Screen::Pairing);
 }
 
+namespace {
+// Seat 1's total on screen and the ring's flashes, as src/main.cpp drives it.
+struct Watch {
+  Rig& r;
+  RingLogic ring;
+  std::vector<int> shown;
+  int red = 0, green = 0;
+  LedColor prev;
+  explicit Watch(Rig& rig) : r(rig) { look(); }
+  void look() {
+    RingInput in;
+    in.allowed = in.inGame = true;
+    in.seatColor = rgb565(0, 0, 255);
+    in.gameId = 42;
+    in.seatId = 101;
+    in.life = r.app.openSync()->displayLife(0);
+    if (shown.empty() || shown.back() != in.life) shown.push_back(in.life);
+    LedColor px;
+    ring.update(in, r.now, &px, 1);
+    if (!(px == prev)) {
+      red += px == LedColor{255, 0, 0};
+      green += px == LedColor{0, 255, 0};
+    }
+    prev = px;
+  }
+  void run(uint64_t ms) {
+    for (uint64_t t = 0; t < ms; t += 10) {
+      r.tick(10);
+      look();
+    }
+  }
+};
+std::string changed(const std::string& game) { return "{\"changed\":true,\"game\":" + game + "}"; }
+const char* kPollV1 = "/games/42?since=v1&wait=25";
+const char* kPollV2 = "/games/42?since=v2&wait=25";
+const char* kLifePath = "/games/42/players/101/life";
+}  // namespace
+
+// The long poll can report our own write before the write's answer is here.
+void test_poll_before_write_answer_does_not_jump() {
+  for (int d : {1, -1})
+    for (bool lost : {false, true}) {
+      std::string m = "delta " + std::to_string(d) + (lost ? ", answer lost" : "");
+      Rig r;
+      r.openGame42();
+      Watch w(r);
+      r.expect(Channel::Poll, "GET", kPollV1);
+      r.app.onKnob(d, r.now);
+      w.run(800);
+      HttpRequest first = r.expect(Channel::Main, "POST", kLifePath);
+      // Seat 2 also lost 3 in the app: that shows at once.
+      std::string game = gameJson(42, "v2", {40 + d, 37, 40, 40});
+      r.answer(Channel::Poll, 200, changed(game));
+      w.look();
+      TEST_ASSERT_EQUAL_MESSAGE(37, r.app.openSync()->displayLife(1), m.c_str());
+      // The next poll waits for something newer: no loop.
+      r.expect(Channel::Poll, "GET", kPollV2);
+      w.run(1000);
+      if (lost) {
+        r.answer(Channel::Main, -1);
+        w.run(5000);
+        TEST_ASSERT_EQUAL_STRING(first.body.c_str(), r.expect(Channel::Main, "POST", kLifePath).body.c_str());
+      }
+      r.answer(Channel::Main, 200, lifeOk(game, lost));
+      w.run(1000);
+      TEST_ASSERT_EQUAL_MESSAGE(2, w.shown.size(), m.c_str());  // 40, then 40 + d
+      TEST_ASSERT_EQUAL_MESSAGE(40 + d, w.shown.back(), m.c_str());
+      TEST_ASSERT_EQUAL_MESSAGE(d > 0, w.green, m.c_str());
+      TEST_ASSERT_EQUAL_MESSAGE(d < 0, w.red, m.c_str());
+      TEST_ASSERT_EQUAL(0, (int)r.app.unsentChanges());
+      // And the seat follows the app again.
+      r.answer(Channel::Poll, 200, changed(gameJson(42, "v3", {12, 37, 40, 40})));
+      if (r.app.openSync()->displayLife(0) != 12) {  // sent before the write's answer: asked again
+        r.expect(Channel::Poll, "GET", kPollV2);
+        r.answer(Channel::Poll, 200, changed(gameJson(42, "v3", {12, 37, 40, 40})));
+      }
+      TEST_ASSERT_EQUAL_MESSAGE(12, r.app.openSync()->displayLife(0), m.c_str());
+      r.expect(Channel::Poll, "GET", "/games/42?since=v3&wait=25");
+    }
+}
+
+// However the write ends, the seat catches up with an app-side change that was
+// held back meanwhile, and polling goes on.
+void test_held_seat_catches_up_however_the_write_ends() {
+  enum End { Applied, NoGame, Rejected, Conflict, NotFound, Expired, Reopened };
+  for (int end = Applied; end <= Reopened; end++) {
+    std::string m = "end " + std::to_string(end);
+    Rig r;
+    r.openGame42();
+    r.expect(Channel::Poll, "GET", kPollV1);
+    r.app.onKnob(1, r.now);
+    r.tick(800);
+    r.expect(Channel::Main, "POST", kLifePath);
+    // Our +1 and an app-side -10 on the same seat.
+    std::string game = gameJson(42, "v2", {31, 40, 40, 40});
+    r.answer(Channel::Poll, 200, changed(game));
+    TEST_ASSERT_EQUAL_MESSAGE(41, r.app.openSync()->displayLife(0), m.c_str());
+    HttpRequest q;
+    if (end == Applied) r.answer(Channel::Main, 200, lifeOk(game));
+    if (end == NoGame) {
+      r.answer(Channel::Main, 200, "{}");
+      TEST_ASSERT_EQUAL(41, r.app.openSync()->displayLife(0));  // it did apply
+    }
+    if (end == Rejected) r.answer(Channel::Main, 422, "{\"error\":\"x\"}");
+    if (end == Conflict) r.answer(Channel::Main, 409, "{\"error\":\"x\"}");
+    if (end == NotFound) r.answer(Channel::Main, 404);
+    if (end == Expired) {
+      r.answer(Channel::Main, -1);
+      r.app.setWifi(WifiState::Connecting, r.now);
+      r.tick(kDropUnsentAfterMs);
+      r.app.setWifi(WifiState::Up, r.now);
+    }
+    if (end == Reopened) {
+      r.answer(Channel::Main, -1);
+      r.gesture(GestureType::LongPress);
+      r.tap(180, 180);
+      TEST_ASSERT_TRUE(r.app.screen() == Screen::Game);
+      TEST_ASSERT_EQUAL(41, r.app.openSync()->displayLife(0));
+      r.tick(5000);
+      r.expect(Channel::Main, "GET", "/games/42?wait=0");
+      r.answer(Channel::Main, 200, changed(game));
+      TEST_ASSERT_EQUAL(41, r.app.openSync()->displayLife(0));  // still unanswered
+      r.expect(Channel::Main, "POST", kLifePath);
+      r.answer(Channel::Main, 200, lifeOk(game, true));
+    } else if (end != Applied) {
+      r.expect(Channel::Main, "GET", "/games/42?wait=0");
+      r.answer(Channel::Main, 200, changed(game));
+    }
+    TEST_ASSERT_EQUAL_MESSAGE(31, r.app.openSync()->displayLife(0), m.c_str());
+    r.expect(Channel::Poll, "GET", kPollV2);
+  }
+}
+
+// Writes failing for a long time don't hide the rest of the game, or its end.
+void test_poll_during_write_backoff() {
+  Rig r;
+  r.openGame42();
+  std::string version = "v1";
+  r.app.onKnob(1, r.now);
+  r.tick(800);
+  for (int i = 2; i < 12; i++) {
+    r.expect(Channel::Poll, "GET", "/games/42?since=" + version + "&wait=25");
+    HttpRequest q;
+    if (r.next(Channel::Main, q)) r.answer(Channel::Main, 503);
+    version = "v" + std::to_string(i);
+    r.answer(Channel::Poll, 200, changed(gameJson(42, version, {41, 40 - i, 40, 40})));
+    TEST_ASSERT_EQUAL(41, r.app.openSync()->displayLife(0));
+    TEST_ASSERT_EQUAL(40 - i, r.app.openSync()->displayLife(1));
+    r.tick(30000);
+  }
+  r.expect(Channel::Poll, "GET", "/games/42?since=" + version + "&wait=25");
+  r.answer(Channel::Poll, 200, changed(gameJson(42, "v99", {41, 0, 0, 0}, "finished", {"win", "loss", "loss", "loss"})));
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Finished);
+  TEST_ASSERT_EQUAL(41, r.app.openSync()->displayLife(0));
+  TEST_ASSERT_EQUAL(0, (int)r.app.unsentChanges());
+}
+
 void test_offline_buffers_and_replays() {
   Rig r;
   r.openGame42();
@@ -562,22 +721,28 @@ void test_led_brightness_setting() {
   TEST_ASSERT_TRUE(r.app.settingsRow(r.app.settingsFocus()) == SettingsRow::LedBrightness);
   r.app.onKnob(-1, r.now);
   r.app.onKnob(1, r.now);
-  TEST_ASSERT_EQUAL(100, r.app.ledBrightness());  // turning only moves the focus
+  TEST_ASSERT_EQUAL(25, r.app.ledBrightness());  // turning only moves the focus
   r.tap(180, 180);
   TEST_ASSERT_TRUE(r.app.editingBrightness());
   // A detent that changes something moves the revision (the haptic click).
   uint32_t rev = r.app.revision();
   r.app.onKnob(1, r.now);
+  TEST_ASSERT_TRUE(r.app.revision() != rev);
+  TEST_ASSERT_EQUAL(30, r.app.ledBrightness());
+  r.app.onKnob(50, r.now);
+  TEST_ASSERT_EQUAL(100, r.app.ledBrightness());
+  rev = r.app.revision();
+  r.app.onKnob(1, r.now);  // the limit: no click
   TEST_ASSERT_EQUAL_UINT32(rev, r.app.revision());
   r.app.onKnob(-3, r.now);
   TEST_ASSERT_TRUE(r.app.revision() != rev);
-  TEST_ASSERT_EQUAL(70, r.app.ledBrightness());  // live, for the preview
+  TEST_ASSERT_EQUAL(85, r.app.ledBrightness());  // live, for the preview
   r.app.onKnob(-50, r.now);
   TEST_ASSERT_EQUAL(0, r.app.ledBrightness());
   rev = r.app.revision();
   r.app.onKnob(-1, r.now);
   TEST_ASSERT_EQUAL_UINT32(rev, r.app.revision());
-  r.app.onKnob(4, r.now);
+  r.app.onKnob(8, r.now);
   r.tick(100);
   TEST_ASSERT_EQUAL(0, r.storage.ledSaves);  // not per detent
   r.tap(180, 180);
@@ -621,12 +786,13 @@ void test_led_brightness_saved_however_it_ends() {
     std::string m = "way " + std::to_string(how);
     TEST_ASSERT_FALSE_MESSAGE(r.app.editingBrightness(), m.c_str());
     TEST_ASSERT_EQUAL_MESSAGE(1, r.storage.ledSaves, m.c_str());
-    TEST_ASSERT_EQUAL_MESSAGE(80, r.storage.led, m.c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(15, r.storage.led, m.c_str());
   }
 }
 
 void test_led_brightness_loaded_and_hidden() {
-  const int cases[][2] = {{100, 100}, {0, 0}, {30, 30}, {-7, 0}, {2000, 100}, {47, 50}, {99, 100}};
+  const int cases[][2] = {{100, 100}, {0, 0}, {30, 30}, {-7, 0}, {2000, 100}, {47, 45}, {48, 50}, {5, 5}, {99, 100}};
+  TEST_ASSERT_EQUAL(25, StoredSettings().ledBrightness);  // nothing stored
   for (auto& c : cases) TEST_ASSERT_EQUAL(c[1], Rig(true, true, c[0]).app.ledBrightness());
   // No ring: no row.
   Rig r(true, false);
@@ -665,6 +831,9 @@ int main(int, char**) {
   RUN_TEST(test_write_404_rereads_then_gone);
   RUN_TEST(test_401_anywhere_wipes_and_repairs);
   RUN_TEST(test_answer_from_old_credential_is_ignored);
+  RUN_TEST(test_poll_before_write_answer_does_not_jump);
+  RUN_TEST(test_held_seat_catches_up_however_the_write_ends);
+  RUN_TEST(test_poll_during_write_backoff);
   RUN_TEST(test_offline_buffers_and_replays);
   RUN_TEST(test_revision_moves_only_when_a_detent_does_something);
   RUN_TEST(test_new_game_form_and_start_not_resent);

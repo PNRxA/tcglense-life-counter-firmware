@@ -37,6 +37,8 @@ class Transport {
   virtual HttpResponse send(const HttpRequest& req, uint32_t timeoutMs) = 0;
 };
 
+constexpr int kLedBrightnessDefault = 25;  // percent
+
 // What lives in flash. Wi-Fi credentials are kept by the Wi-Fi stack itself.
 struct StoredSettings {
   std::string server;       // normalised base URL
@@ -44,7 +46,7 @@ struct StoredSettings {
   std::string tokenServer;  // the server the token belongs to
   long long deviceId = 0;
   std::string deviceName;
-  int ledBrightness = 100;  // LED ring, percent; not tied to the pairing
+  int ledBrightness = kLedBrightnessDefault;  // LED ring, percent; not tied to the pairing
 };
 
 class Storage {

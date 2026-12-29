@@ -97,14 +97,15 @@ void test_haptic_stays_off() {
 
 void test_led_color_limits() {
   for (int c = 0; c < 65536; c += 7)
-    for (int level : {ledLevel(10), ledLevel(50), kLedFull}) {
+    for (int level : {ledLevel(5), ledLevel(kLedBrightnessDefault), kLedFull}) {
       LedColor l = ledColor((uint16_t)c, level);
       TEST_ASSERT_TRUE(sum(l) <= level);
       if (c) TEST_ASSERT_TRUE(sum(l) >= level - 2);
     }
   TEST_ASSERT_EQUAL(0, sum(ledColor(0, kLedFull)));
   TEST_ASSERT_EQUAL(0, ledLevel(0));
-  TEST_ASSERT_EQUAL(25, ledLevel(10));
+  TEST_ASSERT_EQUAL(12, ledLevel(5));
+  TEST_ASSERT_EQUAL(63, ledLevel(kLedBrightnessDefault));
   TEST_ASSERT_EQUAL(255, ledLevel(100));
   TEST_ASSERT_EQUAL(0, ledLevel(-5));
   TEST_ASSERT_EQUAL(255, ledLevel(900));
@@ -112,11 +113,12 @@ void test_led_color_limits() {
   TEST_ASSERT_TRUE(ledColor(rgb565(255, 0, 0), kLedFull) == (LedColor{255, 0, 0}));
   // The documented worst case for the Guition board's 13 LEDs.
   TEST_ASSERT_EQUAL(273, ringMilliamps(13, kLedFull));
+  TEST_ASSERT_EQUAL(78, ringMilliamps(13, ledLevel(kLedBrightnessDefault)));
 }
 
 void test_led_seat_colors_distinct() {
-  // At full scale and at the lowest setting no two seats look the same.
-  for (int percent : {10, 100}) {
+  // At full scale, by default and at the lowest setting no two seats look the same.
+  for (int percent : {5, 25, 100}) {
     int level = ledLevel(percent), least = 1000;
     for (int a = 0; a < kMaxSeats; a++)
       for (int b = 0; b < a; b++) {
