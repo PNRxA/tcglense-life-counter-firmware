@@ -34,6 +34,7 @@
 #include "input.h"
 #include "knob.h"
 #include "leds.h"
+#include "power.h"
 #include "screens.h"
 #include "storage.h"
 #include "touch.h"
@@ -60,6 +61,7 @@ Display g_display;
 Touch g_touch;
 Knob g_knob;
 Haptics g_haptics;
+Power g_power;
 HapticLogic g_hapticLogic;
 LedRing g_leds;
 RingLogic g_ringLogic;
@@ -171,7 +173,7 @@ void bootScreen(bool brownout) {
 uint64_t g_lastInputMs = 0;
 uint32_t g_renderedRev = 0;
 uint64_t g_lastRenderMs = 0;
-ScreenPower g_power = ScreenPower::Dim;  // as the boot screen leaves it
+ScreenPower g_screenPower = ScreenPower::Dim;  // as the boot screen leaves it
 int g_backlight = -1;
 bool g_touchDown = false;
 
@@ -181,10 +183,10 @@ void updateBacklight(uint64_t idleMs) {
   int percent;
   {
     std::lock_guard<std::mutex> l(g_mu);
-    g_power = screenPower(idleMs, g_app->dimAfter(), g_app->screenOff(), g_app->editing());
+    g_screenPower = screenPower(idleMs, g_app->dimAfter(), g_app->screenOff(), g_app->editing());
     percent = g_app->screenBrightness();
   }
-  int level = backlightLevel(g_power, percent, BACKLIGHT_MAX, BACKLIGHT_DIM);
+  int level = backlightLevel(g_screenPower, percent, BACKLIGHT_MAX, BACKLIGHT_DIM);
   if (level != g_backlight) {
     g_backlight = level;
     g_display.backlight((uint16_t)level);
@@ -200,7 +202,7 @@ void pollInputs(uint64_t now) {
   if (down || steps != 0) {
     g_lastInputMs = now;
     // The first touch or detent after dimming only wakes the screen.
-    if (g_power != ScreenPower::On) {
+    if (g_screenPower != ScreenPower::On) {
       updateBacklight(0);
       g_touchDown = down;
       return;
@@ -256,8 +258,8 @@ void feedback(uint64_t now) {
   RingInput in;
   {
     std::lock_guard<std::mutex> l(g_mu);
-    in = ringInput(*g_app, g_power, now);
-    effect = g_hapticLogic.update(in.allowed, g_power, g_app->screen(), now);
+    in = ringInput(*g_app, g_screenPower, now);
+    effect = g_hapticLogic.update(in.allowed, g_screenPower, g_app->screen(), now);
   }
   g_haptics.play(effect);
   LedColor px[kMaxRingLeds];
@@ -387,6 +389,7 @@ void loop() {
 
   pollInputs(now);
   pollBattery(now);
+  g_power.update({g_lastInputMs, g_wifi.portalActive(), up, g_wifi.connecting()}, now);
 
   // Render when anything visible changed (and at least once a second).
   bool render;

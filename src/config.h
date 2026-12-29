@@ -41,5 +41,29 @@
 #ifndef BATTERY_LOG_MS
 #define BATTERY_LOG_MS (5UL * 60UL * 1000UL)  // log the reading this often, besides every visible change
 #endif
+#ifndef CPU_BOOST_MS
+#define CPU_BOOST_MS 3000  // full CPU clock this long after a touch or detent, a third of it when quiet
+#endif
+#ifndef CPU_CONNECT_BOOST_MS
+#define CPU_CONNECT_BOOST_MS 10000  // ...and this long after Wi-Fi came up, for the TLS handshakes
+#endif
+#ifndef WIFI_IDLE_AFTER_MS
+#define WIFI_IDLE_AFTER_MS 30000  // no touch/knob this long -> the Wi-Fi modem sleeps longer between beacons
+#endif
+#ifndef POWER_RETRY_MS
+#define POWER_RETRY_MS 30000  // a clock or modem change that failed is tried again after this
+#endif
+#ifndef WIFI_LOCAL_FIRST_TRY_MS
+#define WIFI_LOCAL_FIRST_TRY_MS 60000  // local game without Wi-Fi: look for it this long...
+#endif
+#ifndef WIFI_LOCAL_REST_MS
+#define WIFI_LOCAL_REST_MS 120000  // ...then switch the radio off this long...
+#endif
+#ifndef WIFI_LOCAL_TRY_MS
+#define WIFI_LOCAL_TRY_MS 20000  // ...look again this long, and repeat
+#endif
+#ifndef TCGD_PANEL_SLEEP
+#define TCGD_PANEL_SLEEP 1  // -DTCGD_PANEL_SLEEP=0: the panel stays on behind a dark backlight
+#endif
 #define HTTP_CONNECT_TIMEOUT_MS 10000
 #define KNOB_SAMPLE_US 500  // both knob lines are sampled this often

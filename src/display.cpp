@@ -4,6 +4,7 @@
 #include <Arduino_GFX_Library.h>
 
 #include "board_pins.h"
+#include "config.h"
 #include "st77916_init.h"
 
 namespace tcgd {
@@ -33,6 +34,10 @@ class BoardST77916 : public Arduino_ST77916 {
 
 Arduino_DataBus* g_bus = nullptr;
 Arduino_GFX* g_panel = nullptr;
+bool g_ready = false;
+uint16_t* g_lastFrame = nullptr;
+bool g_asleep = false;
+uint32_t g_sleptAtMs = 0;
 
 void writeBacklight(uint16_t level) {
   uint16_t v = LCD_BL_ACTIVE_HIGH ? level : (uint16_t)(1023 - level);
@@ -41,6 +46,30 @@ void writeBacklight(uint16_t level) {
 #else
   ledcWrite(0, v);
 #endif
+}
+
+void draw(uint16_t* frame) { g_panel->draw16bitRGBBitmap(0, 0, frame, LCD_WIDTH, LCD_HEIGHT); }
+
+// The controller wants 120 ms between SLPIN and SLPOUT, in either order, and
+// 120 ms after SLPOUT before DISPON. Waking waits for both, so going to sleep
+// never has to: the last SLPOUT (or the init table's) is always long enough ago.
+constexpr uint32_t kSleepSettleMs = 120;
+
+void sleepPanel() {
+  g_bus->sendCommand(ST77916_DISPOFF);
+  g_bus->sendCommand(ST77916_SLPIN);
+  g_sleptAtMs = millis();
+  g_asleep = true;
+}
+
+void wakePanel() {
+  uint32_t slept = millis() - g_sleptAtMs;
+  if (slept <= kSleepSettleMs) delay(kSleepSettleMs + 1 - slept);
+  g_bus->sendCommand(ST77916_SLPOUT);
+  delay(kSleepSettleMs + 1);  // + 1: a delay can be up to a tick short
+  g_bus->sendCommand(ST77916_DISPON);
+  g_asleep = false;
+  if (g_lastFrame) draw(g_lastFrame);
 }
 
 }  // namespace
@@ -60,13 +89,19 @@ bool Display::begin() {
     return false;
   }
   g_panel->fillScreen(0x0000);
+  g_ready = true;
   return true;
 }
 
 void Display::push(uint16_t* frame) {
-  if (g_panel) g_panel->draw16bitRGBBitmap(0, 0, frame, LCD_WIDTH, LCD_HEIGHT);
+  g_lastFrame = frame;
+  if (g_ready && !g_asleep) draw(frame);
 }
 
-void Display::backlight(uint16_t level) { writeBacklight(level > 1023 ? 1023 : level); }
+void Display::backlight(uint16_t level) {
+  if (level > 0 && g_asleep) wakePanel();  // still dark
+  writeBacklight(level > 1023 ? 1023 : level);
+  if (TCGD_PANEL_SLEEP && level == 0 && g_ready && !g_asleep) sleepPanel();
+}
 
 }  // namespace tcgd
