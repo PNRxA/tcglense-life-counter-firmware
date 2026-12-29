@@ -247,37 +247,62 @@ void newGame(const App& app, uint64_t nowMs, Canvas& c) {
   if (app.message(nowMs).empty()) text(c, 322, "Turn: change  Tap: next", 1, color::kDim);
 }
 
+std::string delayLabel(int sec) {
+  return sec == 0 ? "Never" : sec < 60 ? std::to_string(sec) + " s" : std::to_string(sec / 60) + " min";
+}
+
 void settings(const App& app, uint64_t nowMs, Canvas& c) {
-  text(c, 52, "Settings", 2, color::kAccent);
-  text(c, 82, app.paired() ? "Paired as " + app.deviceName() : std::string("Not paired"), 1, color::kText);
-  text(c, 98, hostOf(app.server()), 1, color::kDim);
   int n = app.settingsRows();
-  int pitch = n > 3 ? 46 : 50;
+  bool seven = n > 6;  // closer together, and the header moves up
+  text(c, seven ? 42 : 44, "Settings", 2, color::kAccent);
+  text(c, seven ? 60 : 67, app.paired() ? "Paired as " + app.deviceName() : std::string("Not paired"), 1, color::kText);
+  text(c, seven ? 73 : 81, hostOf(app.server()), 1, color::kDim);
+  int pitch = seven ? 31 : 36, h = seven ? 26 : 30;
   for (int i = 0; i < n; i++) {
-    int y = (n > 3 ? 134 : 146) + i * pitch;
+    int y = (seven ? 96 : 105) + i * pitch;
     bool focus = app.settingsFocus() == i;
     uint16_t col = focus ? color::kText : color::kDim;
     SettingsRow row = app.settingsRow(i);
-    if (focus) c.fillPill(kCx, y, 260, 40, row == SettingsRow::Forget ? color::kBad : color::kSeatSelected);
+    const char* label = "";
+    std::string value;
     switch (row) {
-      case SettingsRow::Wifi: c.drawText(kCx, y, "Wi-Fi & server", 2, col); break;
-      case SettingsRow::Forget: c.drawText(kCx, y, "Forget pairing", 2, col); break;
-      case SettingsRow::Back: c.drawText(kCx, y, "Back", 2, col); break;
-      case SettingsRow::LedBrightness: {
-        std::string v = app.ledBrightness() ? std::to_string(app.ledBrightness()) + "%" : "Off";
-        if (app.editingBrightness()) {
-          // Only the value stays lit: the knob now turns that.
-          c.fillPill(kCx, y, 254, 34, color::kBg);
-          c.fillPill(kCx + 90, y, 66, 32, color::kSeatSelected);
-          col = color::kDim;
-        }
-        c.drawText(kCx - 118, y, "LED brightness", 2, col, Align::Left);
-        c.drawText(kCx + 90, y, v, 2, focus ? color::kText : color::kDim);
+      case SettingsRow::Wifi: label = "Wi-Fi & server"; break;
+      case SettingsRow::Forget: label = "Forget pairing"; break;
+      case SettingsRow::Back: label = "Back"; break;
+      case SettingsRow::ScreenBrightness:
+        label = "Screen brightness";
+        value = std::to_string(app.screenBrightness()) + "%";
         break;
-      }
+      case SettingsRow::DimAfter:
+        label = "Dim after";
+        value = delayLabel(app.dimAfter());
+        break;
+      case SettingsRow::ScreenOff:
+        label = "Screen off";
+        value = delayLabel(app.screenOff());
+        break;
+      case SettingsRow::LedBrightness:
+        label = "LED brightness";
+        value = app.ledBrightness() ? std::to_string(app.ledBrightness()) + "%" : "Off";
+        break;
     }
+    int w = value.empty() ? 240 : 310;
+    if (focus) c.fillPill(kCx, y, w, h, row == SettingsRow::Forget ? color::kBad : color::kSeatSelected);
+    if (value.empty()) {
+      c.drawText(kCx, y, label, 2, col);
+      continue;
+    }
+    if (app.editing(row)) {
+      // Only the value stays lit: the knob now turns that.
+      int vw = textWidth(value.size(), 2) + 24;
+      c.fillPill(kCx, y, w - 4, h - 4, color::kBg);
+      c.fillPill(kCx + (w - vw) / 2, y, vw, h, color::kSeatSelected);
+      col = color::kDim;
+    }
+    c.drawText(kCx - 142, y, label, 2, col, Align::Left);
+    c.drawText(kCx + 143, y, value, 2, focus ? color::kText : color::kDim, Align::Right);
   }
-  if (app.editingBrightness() && app.message(nowMs).empty()) text(c, 308, "Turn: change  Tap: done", 1, color::kDim);
+  if (app.editing() && app.message(nowMs).empty()) text(c, 308, "Turn: change  Tap: done", 1, color::kDim);
 }
 
 // `row` is where the touch handling takes it (layout.h).

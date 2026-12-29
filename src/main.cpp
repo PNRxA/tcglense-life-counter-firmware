@@ -173,10 +173,20 @@ void bootScreen(bool brownout) {
 uint64_t g_lastInputMs = 0;
 uint32_t g_renderedRev = 0;
 uint64_t g_lastRenderMs = 0;
+ScreenPower g_screenPower = ScreenPower::Dim;  // as the boot screen leaves it
 int g_backlight = -1;
 bool g_touchDown = false;
 
-void setBacklight(int level) {
+// `idleMs`: since the last input. Takes g_mu; call every loop, as the settings
+// can change at any time.
+void updateBacklight(uint64_t idleMs) {
+  int percent;
+  {
+    std::lock_guard<std::mutex> l(g_mu);
+    g_screenPower = screenPower(idleMs, g_app->dimAfter(), g_app->screenOff(), g_app->editing());
+    percent = g_app->screenBrightness();
+  }
+  int level = backlightLevel(g_screenPower, percent, BACKLIGHT_MAX, BACKLIGHT_DIM);
   if (level != g_backlight) {
     g_backlight = level;
     g_display.backlight((uint16_t)level);
@@ -189,13 +199,11 @@ void pollInputs(uint64_t now) {
   if (down) mapTouch(g_touchMap, rx, ry, x, y);
   Gesture g = g_gestures.update(down, x, y, now);
   int steps = g_knob.take();
-  bool asleep = g_backlight >= 0 && g_backlight < BACKLIGHT_ON;
   if (down || steps != 0) {
-    // The first touch or detent after dimming only wakes the screen.
-    bool wasAsleep = asleep && now - g_lastInputMs > DIM_AFTER_MS;
     g_lastInputMs = now;
-    if (wasAsleep) {
-      setBacklight(BACKLIGHT_ON);
+    // The first touch or detent after dimming only wakes the screen.
+    if (g_screenPower != ScreenPower::On) {
+      updateBacklight(0);
       g_touchDown = down;
       return;
     }
@@ -246,15 +254,12 @@ void pollBattery(uint64_t now) {
 // the most, and they run off the same battery. That holds for an offline game
 // too, so one played before the first connection is silent and dark.
 void feedback(uint64_t now) {
-  ScreenPower power = g_backlight >= BACKLIGHT_ON ? ScreenPower::On
-                      : g_backlight > 0           ? ScreenPower::Dim
-                                                  : ScreenPower::Off;
   HapticEffect effect;
   RingInput in;
   {
     std::lock_guard<std::mutex> l(g_mu);
-    in = ringInput(*g_app, power, now);
-    effect = g_hapticLogic.update(in.allowed, power, g_app->screen(), now);
+    in = ringInput(*g_app, g_screenPower, now);
+    effect = g_hapticLogic.update(in.allowed, g_screenPower, g_app->screen(), now);
   }
   g_haptics.play(effect);
   LedColor px[kMaxRingLeds];
@@ -351,7 +356,7 @@ void setup() {
   xTaskCreatePinnedToCore(netTask, "net-main", 12288, &mainArgs, 1, nullptr, 0);
   xTaskCreatePinnedToCore(netTask, "net-poll", 12288, &pollArgs, 1, nullptr, 0);
   g_lastInputMs = nowMs();
-  setBacklight(BACKLIGHT_ON);
+  updateBacklight(0);
 }
 
 void loop() {
@@ -401,8 +406,7 @@ void loop() {
   if (render) g_display.push(g_frame);
 
   // Dim, then switch the backlight off, after a while without input.
-  uint64_t idle = now - g_lastInputMs;
-  setBacklight(idle >= SLEEP_AFTER_MS ? 0 : idle >= DIM_AFTER_MS ? BACKLIGHT_DIM : BACKLIGHT_ON);
+  updateBacklight(now - g_lastInputMs);
   feedback(now);
   delay(10);
 }

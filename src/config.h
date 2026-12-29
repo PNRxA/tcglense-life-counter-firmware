@@ -23,17 +23,11 @@
 #ifndef WATCHDOG_TIMEOUT_S
 #define WATCHDOG_TIMEOUT_S 90  // network tasks: > 25 s long poll + 40 s read timeout + slack
 #endif
-#ifndef DIM_AFTER_MS
-#define DIM_AFTER_MS (2UL * 60UL * 1000UL)  // no touch/knob this long -> dim the backlight
-#endif
-#ifndef SLEEP_AFTER_MS
-#define SLEEP_AFTER_MS (10UL * 60UL * 1000UL)  // ...and this long -> backlight off (the network keeps running)
-#endif
-#ifndef BACKLIGHT_ON
-#define BACKLIGHT_ON 800  // of 1023 (10-bit PWM)
+#ifndef BACKLIGHT_MAX
+#define BACKLIGHT_MAX 1023  // screen brightness 100 % (10-bit PWM)
 #endif
 #ifndef BACKLIGHT_DIM
-#define BACKLIGHT_DIM 120
+#define BACKLIGHT_DIM 120  // dimmed; less when the screen brightness is set low
 #endif
 #ifndef BROWNOUT_NOTICE_MS
 #define BROWNOUT_NOTICE_MS 2500  // after a low-voltage reset: show why this long before starting the radio

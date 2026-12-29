@@ -168,7 +168,7 @@ class EndToEnd(unittest.TestCase):
 
     def test_led_brightness_survives_restart_and_unpairing(self):
         m, s, gid = self.paired_in_game()
-        for c in ("back", "expect-screen picker", "long", "expect-screen settings", "knob 1", "tap 180 180", "knob -4"):
+        for c in ("back", "expect-screen picker", "long", "expect-screen settings", "knob 4", "tap 180 180", "knob -4"):
             s.cmd(c)
         self.assertNotIn("led_brightness", open(self.state_file).read())  # only when done
         s.cmd("tap 180 180")
@@ -185,6 +185,29 @@ class EndToEnd(unittest.TestCase):
         s2.cmd("state")
         self.assertEqual(fields(s2.next_line("STATE", 5))["led"], "5")
 
+    def test_screen_settings_survive_restart_and_unpairing(self):
+        m, s, gid = self.paired_in_game()
+        for c in ("back", "expect-screen picker", "long", "expect-screen settings", "knob 1", "tap 180 180", "knob -99"):
+            s.cmd(c)
+        self.assertNotIn("screen_brightness", open(self.state_file).read())  # only when done
+        s.cmd("tap 180 180")
+        s.next_line("SCREEN brightness=10", 5)
+        for c in ("knob 1", "tap 180 180", "knob 9", "tap 180 180"):
+            s.cmd(c)
+        s.next_line("DIM after=0", 5)
+        for c in ("knob 1", "tap 180 180", "knob 1", "tap 180 180"):
+            s.cmd(c)
+        s.next_line("SCREEN off=1800", 5)
+        s.cmd("back")
+        m.post("/mock/revoke")
+        s.next_line("UNAUTHORIZED", 30)
+        s.close()
+        s2 = simdriver.Sim(m.url, self.state_file)
+        self.addCleanup(s2.close)
+        s2.cmd("state")
+        st = fields(s2.next_line("STATE", 5))
+        self.assertEqual((st["brightness"], st["dim_after"], st["screen_off"], st["led"]), ("10", "0", "1800", "25"))
+
     def test_led_brightness_and_offline_game_survive_together(self):
         def kept():
             with open(self.state_file) as f:
@@ -196,7 +219,7 @@ class EndToEnd(unittest.TestCase):
         s.cmd("turn 1 -5")
         s.cmd("back")
         s.next_line("OFFLINE_SAVED lives=20,15", 5)
-        for c in ("expect-screen picker", "long", "expect-screen settings", "knob -9", "knob 1", "tap 180 180",
+        for c in ("expect-screen picker", "long", "expect-screen settings", "knob -9", "knob 4", "tap 180 180",
                   "knob 3", "tap 180 180"):
             s.cmd(c)
         s.next_line("LED brightness=40", 5)

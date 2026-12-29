@@ -702,7 +702,7 @@ void test_kept_through_wipe_and_server_change() {
   Rig f(true, WifiState::Up, "1;20;0;20,13");
   f.back(GestureType::LongPress);
   f.on(Screen::Settings);
-  f.knob(2);
+  f.knob(5);
   TEST_ASSERT_TRUE(f.app.settingsRow(f.app.settingsFocus()) == SettingsRow::Forget);
   f.tap();
   TEST_ASSERT_FALSE(f.app.paired());
@@ -718,10 +718,10 @@ void test_brightness_and_game_are_kept_side_by_side() {
   auto settings = [](Rig& r) { r.back(GestureType::LongPress); };
   settings(a);
   a.on(Screen::Settings);
-  a.knob(1);
+  a.knob(4);
   a.tap();
   a.knob(-3);
-  TEST_ASSERT_TRUE(a.app.editingBrightness());
+  TEST_ASSERT_TRUE(a.app.editing(SettingsRow::LedBrightness));
   // The hotspot opens, and the game is resumed before the edit was finished.
   a.app.setWifi(WifiState::Portal, a.now);
   a.button();
@@ -732,7 +732,7 @@ void test_brightness_and_game_are_kept_side_by_side() {
   TEST_ASSERT_EQUAL(10, a.app.ledBrightness());
   TEST_ASSERT_EQUAL_STRING("20,11", a.lives().c_str());
   a.tick(3000);
-  TEST_ASSERT_FALSE(a.app.editingBrightness());
+  TEST_ASSERT_FALSE(a.app.editing(SettingsRow::LedBrightness));
   TEST_ASSERT_EQUAL(1, a.storage.ledSaves);
   TEST_ASSERT_EQUAL(10, a.storage.led);
   TEST_ASSERT_EQUAL_STRING("1;20;1;20,11", a.storage.offline.c_str());
@@ -742,7 +742,7 @@ void test_brightness_and_game_are_kept_side_by_side() {
   TEST_ASSERT_EQUAL_STRING("20,11", b.lives().c_str());
   // Neither goes with the pairing or the server.
   settings(b);
-  b.knob(2);
+  b.knob(5);
   TEST_ASSERT_TRUE(b.app.settingsRow(b.app.settingsFocus()) == SettingsRow::Forget);
   b.tap();
   TEST_ASSERT_FALSE(b.app.paired());

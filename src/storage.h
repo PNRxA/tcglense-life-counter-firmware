@@ -17,6 +17,9 @@ class NvsStorage : public Storage {
   void clearCredential() override;
   bool saveOfflineGame(const std::string& encoded) override;
   void saveLedBrightness(int percent) override;
+  void saveScreenBrightness(int percent) override;
+  void saveDimAfter(int seconds) override;
+  void saveScreenOff(int seconds) override;
   void wipe();  // factory reset of everything in our namespace
 };
 

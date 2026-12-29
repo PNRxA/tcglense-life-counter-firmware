@@ -66,10 +66,12 @@ amplifier is switched off at boot).
    sent. See [the layouts](docs/layouts.png) for 1 to 12 seats.
 5. **Back.** A **long press (~0.8 s) or a left-to-right swipe** goes back
    (game → list, new game → list). On the game list (and the pairing screen)
-   a long press opens **Settings**: re-open the Wi-Fi/server setup portal, LED
-   brightness (boards with a ring), forget the pairing, back. To change the
-   brightness tap it, turn the knob (0–100 % in steps of 5, 0 is off) and tap
-   again.
+   a long press opens **Settings**: re-open the Wi-Fi/server setup portal,
+   screen brightness (10–100 %), dim after (15 s to 5 min, or never),
+   screen off (1 to 30 min, or never), LED brightness (boards with a ring;
+   0–100 %, 0 is off), forget the pairing, back.
+   To change a value tap it, turn the knob (brightness goes in steps of 5) and
+   tap again.
 6. **Local game.** Life totals without Wi-Fi, a server or an account. The
    **Local game** button is on the Wi-Fi setup, "Connecting…" and pairing
    screens, so it works before the first setup and while the counter is still
@@ -89,9 +91,16 @@ The firmware version is at the bottom of every screen except the life counters
 The outer ring is the status light: green = in sync, amber = changes waiting
 to be sent or the server is being retried (`RETRYING`), red = no
 Wi-Fi (`NO WI-FI`, plus an "N unsent" badge on the game screen), grey = a local
-game's screens, where the connection doesn't matter. The backlight dims
-after 2 minutes without input and turns off after 10; the first touch or
-detent only wakes it.
+game's screens, where the connection doesn't matter.
+
+**Screen.** The backlight runs at the brightness set in Settings, 80 % unless
+changed; the screen itself previews it as you turn. It dims after 30 seconds
+without input and turns off after 10 minutes, or what *Dim after* and *Screen
+off* say, but not while a setting is being changed. If *Screen off* isn't
+the longer one it turns off without dimming first. *Never* costs battery: with
+*Screen off* at *Never* the backlight and the LED ring stay on, dimmed or not.
+The first touch or detent only wakes it. The settings are saved when you finish
+changing them (or leave them alone for 30 s) and outlast unpairing.
 
 **Battery.** Every screen has a small battery with the charge left, in steps
 of 5 %: at the bottom beside the version, or on the life counters (a local
@@ -106,13 +115,14 @@ lightly, going back double-clicks and a finished game buzzes. Vibration
 follows the backlight. On the game screen the LED ring stays lit in the
 selected seat's colour at the brightness set in Settings, 25 % unless
 changed; blinks and warnings use the same brightness.
-It doesn't dim with the backlight and goes dark only when the backlight turns
+While the backlight is dimmed all of it runs at a quarter of that (but no lower
+than the 5 % setting, unless it is off), and it goes dark when the backlight turns
 off. When that seat's life changes, on the counter or in the app, the whole
 ring blinks: dark, **red for down or green for up**, dark, then the seat's
 colour again. It holds the red or green while you keep turning, and never
 flashes more than three times a second. Every other LED turns red
 without Wi-Fi or amber while retrying, except during a blink. While you change the
-brightness the ring previews it in seat 1's colour. The setting is saved when
+LED brightness the ring previews it in seat 1's colour. The setting is saved when
 you finish (or leave it alone for 30 s) and outlasts unpairing. At 0 the
 warnings are off too; the screen still shows them. A local game's ring works the
 same, without the warnings.
@@ -419,7 +429,8 @@ Waveshare is the JC3636K**5**18, **not** the K718: don't mix the pin maps.
   Arduino_GFX's own `begin()` doesn't undo it;
 - colour order (RGB vs BGR) and inversion; orientation (rotation 0, no
   mirroring) and that the 360 × 360 image is centred without offsets;
-- backlight polarity and PWM range (active HIGH, 10-bit, 20 kHz);
+- backlight polarity and PWM range (active HIGH, 10-bit, 20 kHz), and how the
+  brightness steps look: whether 10 % is readable and dimming shows from there;
 - touch: CST816 at 0x15, the register layout used, that idle NAKs are
   harmless when polling, and that touch X/Y match the screen at rotation 0;
 - knob: which line is clockwise, pulse width at speed, that the 1 ms
@@ -473,7 +484,7 @@ python3 tools/contact_sheet.py out/layouts docs/layouts.png
 
 It prints the user code and verification URL as `PAIR code=… url=…` (approve
 it in TCGLense, or with the mock's `/mock/approve`), keeps the token, the
-LED brightness and the local game in `.lifesim.json` (mode 0600), and prints one stable line per event
+screen and LED settings and the local game in `.lifesim.json` (mode 0600), and prints one stable line per event
 (the simulator and the code call a local game "offline"):
 
 ```
@@ -543,9 +554,9 @@ Exactly what ran, on 2026-12-29 (Linux host, PlatformIO 6.2.0; the live API run 
 
 | What | How | Result |
 |---|---|---|
-| Host unit tests | `pio test -e native` — 9 Unity suites over `lib/tcgd_core`: protocol + URLs + backoff, the per-seat sync engine, the App state machine (every status the contract names, both channels, no Wi-Fi, pairing), the local game (every way in, saving, menu and replace-warning taps, Wi-Fi and pairing changes under it), layout/hit-test for 1..12 seats + knob + gestures + renderer + seat colours, vibration + LED ring logic (including the flash-rate limit and a local game's ring), the LED brightness setting (also next to a saved local game), battery level + where its indicator is drawn (also over a local game), the version on every screen but the counters, when the setup hotspot opens and closes and which requests it answers, when the processor, modem and radio save power | **157/157 pass** |
-| Firmware compiles | `pio run -e jc3636k718c -e ws-knob-18` on `platformio/espressif32@8.0.0` (arduino-esp32 3.3.12), GFX Library for Arduino 1.7.0, WiFiManager 2.0.17, ArduinoJson 7.2.1 | **both build**, no warnings in this repo's code. `jc3636k718c`: RAM 52,976 B (16.2 % of 320 KB), flash 1,503,438 B (22.9 % of the 6.25 MB app slot); `ws-knob-18`: RAM 52,632 B, flash 1,491,118 B. `-t merged` writes a 1.60 MB full image |
-| Simulator vs mock server | `python3 -m unittest tools/test_tools.py` — 16 scenarios: pairing (incl. rate-limited and expired codes), start + coalesced write, long poll of an app-side change, a lost response retried byte for byte and answered `duplicate`, 503 backoff, finish (both the poll-first and the `409` path), delete, revoke → re-pair, token reuse + picking a listed game, LED brightness kept across unpairing and a restart, replay after a Wi-Fi drop composing with an app-side change, a local game before any Wi-Fi and across restarts, brightness and a local game kept together, rendering | **16/16 pass** |
+| Host unit tests | `pio test -e native` — 9 Unity suites over `lib/tcgd_core`: protocol + URLs + backoff, the per-seat sync engine, the App state machine (every status the contract names, both channels, no Wi-Fi, pairing), the local game (every way in, saving, menu and replace-warning taps, Wi-Fi and pairing changes under it), layout/hit-test for 1..12 seats + knob + gestures + renderer + seat colours, vibration + LED ring logic (including the flash-rate limit and a local game's ring), backlight levels, dimming and screen off, the screen and LED settings (also next to a saved local game) and their layout, battery level + where its indicator is drawn (also over a local game), the version on every screen but the counters, when the setup hotspot opens and closes and which requests it answers, when the processor, modem and radio save power | **167/167 pass** |
+| Firmware compiles | `pio run -e jc3636k718c -e ws-knob-18` on `platformio/espressif32@8.0.0` (arduino-esp32 3.3.12), GFX Library for Arduino 1.7.0, WiFiManager 2.0.17, ArduinoJson 7.2.1 | **both build**, no warnings in this repo's code. `jc3636k718c`: RAM 52,976 B (16.2 % of 320 KB), flash 1,505,254 B (23.0 % of the 6.25 MB app slot); `ws-knob-18`: RAM 52,632 B, flash 1,492,938 B. `-t merged` writes a 1.60 MB full image |
+| Simulator vs mock server | `python3 -m unittest tools/test_tools.py` — 17 scenarios: pairing (incl. rate-limited and expired codes), start + coalesced write, long poll of an app-side change, a lost response retried byte for byte and answered `duplicate`, 503 backoff, finish (both the poll-first and the `409` path), delete, revoke → re-pair, token reuse + picking a listed game, screen and LED settings kept across unpairing and a restart, replay after a Wi-Fi drop composing with an app-side change, a local game before any Wi-Fi and across restarts, brightness and a local game kept together, rendering | **17/17 pass** |
 | Simulator vs the real TCGLense API | `tools/live_e2e.py` against the API built from `PNRxA/tcglense` branch `feat/life-counter-device` at commit `86c2eed` (SQLite, `SEED_DUMMY_DATA=true`, `LIFE_DEVICES_ENABLED=true`, port 18080), signed in as the seeded account | **13/13 steps pass**: pair (code + QR URL, preview, approve, token), the app shows the device online, start a 4-seat Commander game, a −3 turn lands as one `adjust` event, a lost answer is resent with the same `change_id` and answered `duplicate: true` (applied once), an app-side change reaches the device through the long poll in ~0.04 s, device and app deltas compose after a spell without Wi-Fi, a finish seen by the poll drops the buffered change, a write meeting a finished game gets `409 game_finished` → dropped → re-read → results, rematch, delete → back to the list, a game started in the app is listed and opened, unpair → `401` → token wiped → new code |
 | Flash script | `python3 -m unittest tools/test_flash.py` — `scripts/flash.sh --dry-run` paths, checksums, port detection, image-kind checks, constants vs the real build's `flash_args.json` | **14/14 pass** (never run against a device) |
 | CI | `.github/workflows/build.yml` runs all of the above except the live API run | see the Actions tab |
@@ -568,6 +579,10 @@ Do these in order with `pio device monitor` open (USB CDC, 115200).
 2. **Backlight.** The panel should light up within a second of boot. Dark but
    the log runs: flip `LCD_BL_ACTIVE_HIGH` in `src/board_pins.h`. If it is lit
    from reset and goes dark when the firmware starts, same thing.
+   Later, in Settings: *Screen brightness* changes the panel as you turn, stays
+   readable at 10 % and survives a restart; the screen dims after *Dim after*,
+   visibly also at 10 %, and turns off after *Screen off*; the first detent then
+   only wakes it.
 3. **Init sequence.** Expect a stable black screen with the Wi-Fi setup text.
    Noise, a fading image or stripes: the init table (`src/st77916_init.h`)
    didn't take — compare it with the vendor demo; try a lower `LCD_SPI_HZ`.
@@ -614,8 +629,8 @@ Do these in order with `pio device monitor` open (USB CDC, 115200).
 15. **Vibration.** The log says `vibration driver ok`, and detents feel crisp.
     Weak or buzzy: try open-loop drive (DRV2605L register 0x1D, bit 0).
 16. **LED ring.** It matches the selected seat's colour (red and green swapped:
-    colour order), all LEDs light, none flash at random, it stays as bright
-    when the screen dims, and it is dark during
+    colour order), all LEDs light, none flash at random, it dims
+    with the screen and is back at full when that wakes, and it is dark during
     Wi-Fi setup and until the counter has been online. Life down blinks
     red and up green, also on seat 1 (orange-red) and seat 7 (green). Settings →
     *LED brightness* previews as you turn and survives a restart. Feel whether
@@ -641,7 +656,8 @@ Do these in order with `pio device monitor` open (USB CDC, 115200).
 20. **Saving power.** The log says `CPU 80 MHz` 3 s after the last input and
     `Wi-Fi modem sleep: long` after 30 s; a touch or detent brings back
     `CPU 240 MHz` and `short`. Then:
-    - Spin the knob fast right after a pause: every detent still counts.
+    - Spin the knob fast after a pause of 5–20 s: every detent still counts.
+      (Once the screen has dimmed, the first one only wakes it.)
     - Let the backlight go off and wake it, several times, also right after it
       went off: the current screen comes up without noise, a white flash or an old
       picture. If not, build with `-DTCGD_PANEL_SLEEP=0`.

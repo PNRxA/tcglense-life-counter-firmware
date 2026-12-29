@@ -24,6 +24,9 @@ void NvsStorage::load(StoredSettings& s, std::string& apPassword) {
   s.offlineGame = getStr(p, "offgame");
   apPassword = getStr(p, "appass");
   s.ledBrightness = p.getInt("ledpct", s.ledBrightness);
+  s.screenBrightness = p.getInt("scrpct", s.screenBrightness);
+  s.dimAfter = p.getInt("dimafter", s.dimAfter);
+  s.screenOff = p.getInt("scroff", s.screenOff);
   p.end();
 }
 
@@ -67,6 +70,27 @@ void NvsStorage::saveLedBrightness(int percent) {
   Preferences p;
   if (!p.begin(kNs, false)) return;
   p.putInt("ledpct", percent);
+  p.end();
+}
+
+void NvsStorage::saveScreenBrightness(int percent) {
+  Preferences p;
+  if (!p.begin(kNs, false)) return;
+  p.putInt("scrpct", percent);
+  p.end();
+}
+
+void NvsStorage::saveDimAfter(int seconds) {
+  Preferences p;
+  if (!p.begin(kNs, false)) return;
+  p.putInt("dimafter", seconds);
+  p.end();
+}
+
+void NvsStorage::saveScreenOff(int seconds) {
+  Preferences p;
+  if (!p.begin(kNs, false)) return;
+  p.putInt("scroff", seconds);
   p.end();
 }
 

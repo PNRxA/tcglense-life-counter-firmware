@@ -146,14 +146,14 @@ struct Ring {
   }
   void at(uint64_t t) {
     logic.update(in, t, px, 13);
-    for (const LedColor& p : px) TEST_ASSERT_TRUE(sum(p) <= ledLevel(in.brightness));
+    for (const LedColor& p : px) TEST_ASSERT_TRUE(sum(p) <= ringLevel(in.brightness, in.power));
   }
   bool all(const LedColor& c) const {
     for (const LedColor& p : px)
       if (!(p == c)) return false;
     return true;
   }
-  LedColor seat() const { return ledColor(in.seatColor, ledLevel(in.brightness)); }
+  LedColor seat() const { return ledColor(in.seatColor, ringLevel(in.brightness, in.power)); }
 };
 const LedColor kRed{255, 0, 0}, kGreen{0, 255, 0}, kOff{};
 }  // namespace
@@ -162,11 +162,8 @@ void test_ring_steady() {
   Ring r;
   r.at(0);
   TEST_ASSERT_TRUE(r.all({0, 0, 255}));
-  r.in.power = ScreenPower::Dim;  // the backlight dims, the ring doesn't
-  r.at(130000);
-  TEST_ASSERT_TRUE(r.all({0, 0, 255}));
   r.in.brightness = 10;
-  r.at(130010);
+  r.at(1000);
   TEST_ASSERT_TRUE(r.all({0, 0, 25}));
   r.in.brightness = 0;
   r.in.life = 39;
@@ -189,6 +186,50 @@ void test_ring_steady() {
   r.in.allowed = false;
   r.at(140030);
   TEST_ASSERT_TRUE(r.all(kOff));
+}
+
+void test_ring_dims_with_the_screen() {
+  // {setting, level on, level dimmed}
+  const int levels[][3] = {{0, 0, 0}, {5, 12, 12}, {10, 25, 12}, {25, 63, 15}, {50, 127, 31}, {100, 255, 63}};
+  Ring r;
+  uint64_t t = 0;
+  for (auto& l : levels) {
+    TEST_ASSERT_EQUAL(l[1], ringLevel(l[0], kOn));
+    TEST_ASSERT_EQUAL(l[2], ringLevel(l[0], ScreenPower::Dim));
+    TEST_ASSERT_EQUAL(0, ringLevel(l[0], ScreenPower::Off));
+    r.in.brightness = l[0];
+    for (ScreenPower p : {kOn, ScreenPower::Dim, kOn}) {  // and back, at once
+      r.in.power = p;
+      r.at(t += 10);
+      TEST_ASSERT_TRUE(r.all({0, 0, (uint8_t)l[p == kOn ? 1 : 2]}));
+    }
+  }
+  // Warnings and the seats between them too.
+  r.in.offline = true;
+  r.in.power = ScreenPower::Dim;
+  r.at(t += 10);
+  TEST_ASSERT_TRUE(r.px[0] == (LedColor{63, 0, 0}) && r.px[1] == (LedColor{0, 0, 63}));
+}
+
+// Dimming and waking, whenever they come, only change the level: a blink runs
+// as it does with the screen on, and none starts.
+void test_ring_blink_while_dimmed() {
+  for (uint64_t wake = 1000; wake <= 1700; wake += 50)
+    for (bool dimAgain : {false, true}) {
+      Ring on, r;
+      for (uint64_t t = 0; t < 4000; t += 10) {
+        r.in.power = t < 500 || (t >= wake && (!dimAgain || t < wake + 200)) ? kOn : ScreenPower::Dim;
+        if (t == 1000) on.in.life = r.in.life = 39;  // in the app
+        on.at(t);
+        r.at(t);
+        int level = r.in.power == kOn ? 255 : 63;
+        LedColor want = on.all(kRed) ? LedColor{(uint8_t)level, 0, 0}
+                        : on.all(kOff) ? kOff
+                                       : LedColor{0, 0, (uint8_t)level};
+        TEST_ASSERT_TRUE_MESSAGE(r.all(want), (std::to_string(wake) + " at " + std::to_string(t)).c_str());
+        if (t == 1100) TEST_ASSERT_TRUE(on.all(kRed));
+      }
+    }
 }
 
 void test_ring_life_change() {
@@ -357,7 +398,7 @@ void test_ring_input_offline_game() {
   TEST_ASSERT_EQUAL_HEX16(kSeatPalette[1].selected, in.seatColor);
   TEST_ASSERT_EQUAL(37, in.life);
   TEST_ASSERT_EQUAL(40, in.brightness);
-  // The ring of any game at that brightness: steady, also when the screen has
+  // The ring of any game at that brightness: steady, darker when the screen has
   // dimmed, and a flash per turn. All of it without Wi-Fi, and no red for that.
   RingLogic ring;
   LedColor px[13];
@@ -367,7 +408,7 @@ void test_ring_input_offline_game() {
     for (const LedColor& p : px) TEST_ASSERT_TRUE_MESSAGE(p == want, std::to_string(t).c_str());
   };
   all(0, kOn, seat);
-  all(1000, ScreenPower::Dim, seat);
+  all(1000, ScreenPower::Dim, ledColor(kSeatPalette[1].selected, 25));
   uint64_t t = 2000;
   for (int d : {-1, 1}) {
     app.onKnob(d, t);
@@ -406,16 +447,66 @@ void test_ring_input_brightness_edit() {
   Gesture g;
   g.type = GestureType::LongPress;
   app.onGesture(g, 0);
-  app.onKnob(1, 0);
-  TEST_ASSERT_FALSE(ringInput(app, kOn, 0).preview);
   g.type = GestureType::Tap;
   g.x = g.y = 180;
+  for (SettingsRow row : {SettingsRow::ScreenBrightness, SettingsRow::DimAfter, SettingsRow::ScreenOff}) {
+    app.onKnob(1, 0);
+    app.onGesture(g, 0);
+    app.onKnob(1, 0);
+    TEST_ASSERT_TRUE(app.editing(row));
+    TEST_ASSERT_FALSE(ringInput(app, kOn, 0).preview);  // the ring has no part in these
+    app.onGesture(g, 0);
+  }
+  app.onKnob(1, 0);
+  TEST_ASSERT_FALSE(ringInput(app, kOn, 0).preview);
   app.onGesture(g, 0);
   app.onKnob(3, 0);
   RingInput in = ringInput(app, kOn, 0);
   TEST_ASSERT_TRUE(in.allowed && in.preview && !in.inGame);
   TEST_ASSERT_EQUAL_HEX16(kSeatPalette[0].selected, in.previewColor);
-  TEST_ASSERT_EQUAL(kLedBrightnessDefault + 3 * kLedBrightnessStep, in.brightness);
+  TEST_ASSERT_EQUAL(kLedBrightnessDefault + 3 * kBrightnessStep, in.brightness);
+}
+
+void test_backlight_level() {
+  TEST_ASSERT_EQUAL(1023, backlightLevel(kOn, 100, 1023, 120));
+  TEST_ASSERT_EQUAL(818, backlightLevel(kOn, kScreenBrightnessDefault, 1023, 120));
+  TEST_ASSERT_EQUAL(120, backlightLevel(ScreenPower::Dim, kScreenBrightnessDefault, 1023, 120));
+  int last = 0;
+  for (int p = kScreenBrightnessMin; p <= 100; p += kBrightnessStep) {
+    int on = backlightLevel(kOn, p, 1023, 120), dim = backlightLevel(ScreenPower::Dim, p, 1023, 120);
+    TEST_ASSERT_TRUE(on > last);  // every step shows
+    TEST_ASSERT_TRUE(dim > 0 && dim <= 120 && dim <= on / 2);
+    TEST_ASSERT_EQUAL(0, backlightLevel(ScreenPower::Off, p, 1023, 120));
+    last = on;
+  }
+}
+
+void test_screen_power() {
+  // Every pair of settings, also with "off" due before or together with the dimming.
+  for (int dim : kDimAfterChoices)
+    for (int off : kScreenOffChoices)
+      for (int sec : {0, 15, 30, 60, 120, 300, 600, 1800, 1000000000})
+        for (int ms : {-1, 0}) {
+          if (sec + ms < 0) continue;
+          uint64_t idle = (uint64_t)sec * 1000 + ms;
+          bool isOff = off && idle >= off * 1000ULL, isDim = dim && idle >= dim * 1000ULL;
+          ScreenPower want = isOff ? ScreenPower::Off : isDim ? ScreenPower::Dim : kOn;
+          std::string m = std::to_string(dim) + "/" + std::to_string(off) + " at " + std::to_string(idle);
+          TEST_ASSERT_TRUE_MESSAGE(want == screenPower(idle, dim, off, false), m.c_str());
+          TEST_ASSERT_TRUE_MESSAGE(kOn == screenPower(idle, dim, off, true), m.c_str());  // while editing
+        }
+  const uint64_t year = 365ULL * 86400 * 1000;
+  TEST_ASSERT_TRUE(screenPower(29999, 30, 600, false) == kOn);
+  TEST_ASSERT_TRUE(screenPower(30000, 30, 600, false) == ScreenPower::Dim);
+  TEST_ASSERT_TRUE(screenPower(600000, 30, 600, false) == ScreenPower::Off);
+  for (int dim : {60, 300}) {  // straight from on to off
+    TEST_ASSERT_TRUE(screenPower(59999, dim, 60, false) == kOn);
+    TEST_ASSERT_TRUE(screenPower(60000, dim, 60, false) == ScreenPower::Off);
+  }
+  TEST_ASSERT_TRUE(screenPower(599999, 0, 600, false) == kOn);
+  TEST_ASSERT_TRUE(screenPower(600000, 0, 600, false) == ScreenPower::Off);
+  TEST_ASSERT_TRUE(screenPower(year, 30, 0, false) == ScreenPower::Dim);
+  TEST_ASSERT_TRUE(screenPower(year, 0, 0, false) == kOn);
 }
 
 int main(int, char**) {
@@ -428,6 +519,8 @@ int main(int, char**) {
   RUN_TEST(test_led_color_limits);
   RUN_TEST(test_led_seat_colors_distinct);
   RUN_TEST(test_ring_steady);
+  RUN_TEST(test_ring_dims_with_the_screen);
+  RUN_TEST(test_ring_blink_while_dimmed);
   RUN_TEST(test_ring_life_change);
   RUN_TEST(test_ring_direction_change_is_immediate);
   RUN_TEST(test_ring_other_seat_does_not_flash);
@@ -436,5 +529,7 @@ int main(int, char**) {
   RUN_TEST(test_ring_preview);
   RUN_TEST(test_ring_input_offline_game);
   RUN_TEST(test_ring_input_brightness_edit);
+  RUN_TEST(test_backlight_level);
+  RUN_TEST(test_screen_power);
   return UNITY_END();
 }
