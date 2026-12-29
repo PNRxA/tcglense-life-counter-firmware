@@ -3,14 +3,22 @@ name: release
 # Publishing a GitHub release (tag vX.Y.Z) builds the firmware stamped with
 # that version and attaches the binaries to the release. Re-run for an
 # existing release with "Run workflow" and its tag.
+#
+# "Run workflow" on main with a new tag and "publish" ticked does it all: it
+# tests and builds main, and only then creates the tag and the release, with
+# the binaries and the notes in docs/releases/<tag>.md.
 on:
   release:
     types: [published]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to (re)build and attach, e.g. v1.2.3"
+        description: "Release tag, e.g. v1.2.3"
         required: true
+      publish:
+        description: "Publish a new release from main (off: rebuild an existing one)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -29,9 +37,14 @@ jobs:
         id: tag
         env:
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          PUBLISH: ${{ inputs.publish || false }}
         run: |
           if ! [[ "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
             echo "::error::Release tag must look like v1.2.3 or v1.2.3-rc.1"
+            exit 1
+          fi
+          if [[ "$PUBLISH" == true && "$TAG" != v* ]]; then
+            echo "::error::A new release's tag must start with v, like v1.2.3"
             exit 1
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -39,7 +52,28 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          ref: ${{ inputs.publish && github.sha || format('refs/tags/{0}', steps.tag.outputs.tag) }}
+
+      - name: Ready to publish
+        if: inputs.publish
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::Run this on main, not $GITHUB_REF"
+            exit 1
+          fi
+          # 0 = the tag exists, 2 = it doesn't, anything else = couldn't tell
+          rc=0
+          git ls-remote --exit-code origin "refs/tags/$TAG" || rc=$?
+          if [[ $rc != 2 ]]; then
+            echo "::error::Tag $TAG already exists (or the check failed: $rc)"
+            exit 1
+          fi
+          if [[ ! -s "docs/releases/$TAG.md" ]]; then
+            echo "::error::Write the release notes in docs/releases/$TAG.md first"
+            exit 1
+          fi
 
       - uses: actions/setup-python@v5
         with:
@@ -92,7 +126,19 @@ jobs:
           python3 scripts/package_release.py --version "$VERSION" --env ws-knob-18 --out dist
           (cd dist && sha256sum -c SHA256SUMS)
 
+      - name: Publish the release
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          prerelease=()
+          if [[ "$TAG" == *-* ]]; then prerelease=(--prerelease); fi
+          gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "$TAG" \
+            --notes-file "docs/releases/$TAG.md" "${prerelease[@]}" --repo "$GITHUB_REPOSITORY"
+
       - name: Attach to the release
+        if: ${{ !inputs.publish }}
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag }}

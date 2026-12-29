@@ -254,9 +254,12 @@ partition (`0x9000`–`0xDFFF`, `default_16MB.csv`). The **full image**
 overwrites it (the device starts its setup hotspot again); `--app-only`,
 `--build` and `pio run -t upload` keep it; `--erase` wipes everything.
 
-To cut a release: publish a GitHub release with a tag like `v1.2.3`;
-`.github/workflows/release.yml` runs the host tests, builds both boards with
-the version from the tag and attaches the files above.
+To cut a release: put its notes in `docs/releases/v1.2.3.md` on `main`, then
+run the **release** workflow on `main` (Actions → release → Run workflow) with
+the tag `v1.2.3` and *publish* ticked. `.github/workflows/release.yml` runs the
+host tests, builds both boards with the version from the tag, and only then
+creates the tag and the release with the files above. Publishing a release by
+hand works too: the workflow then builds it and attaches the files.
 
 ## Hardware
 
