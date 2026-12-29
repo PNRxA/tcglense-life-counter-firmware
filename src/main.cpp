@@ -34,6 +34,7 @@
 #include "input.h"
 #include "knob.h"
 #include "leds.h"
+#include "power.h"
 #include "screens.h"
 #include "storage.h"
 #include "touch.h"
@@ -60,6 +61,7 @@ Display g_display;
 Touch g_touch;
 Knob g_knob;
 Haptics g_haptics;
+Power g_power;
 HapticLogic g_hapticLogic;
 LedRing g_leds;
 RingLogic g_ringLogic;
@@ -382,6 +384,7 @@ void loop() {
 
   pollInputs(now);
   pollBattery(now);
+  g_power.update({g_lastInputMs, g_wifi.portalActive(), up, g_wifi.connecting()}, now);
 
   // Render when anything visible changed (and at least once a second).
   bool render;

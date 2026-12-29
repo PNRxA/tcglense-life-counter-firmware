@@ -174,6 +174,17 @@ ring runs off the battery rail, whose capacity isn't documented. A lower brightn
   hotspot over the game; it gets its 3 minutes again afterwards. The hotspot of
   the first setup stays open, so a phone can finish it meanwhile (the counter
   doesn't respond for some seconds while it joins the chosen Wi-Fi).
+- **Saving power.** What the counter cuts back while nothing happens (none of
+  it has been measured yet):
+  - The processor runs at 80 instead of 240 MHz from 3 s after the last touch or
+    turn, except in Wi-Fi setup and while connecting.
+  - After 30 s without input the Wi-Fi modem sleeps longer between beacons, so a
+    change made in the app can show up to about 0.3 s later. Input ends that.
+  - When the backlight goes off the panel sleeps too. Waking it takes a moment
+    (about 0.15 s). `-DTCGD_PANEL_SLEEP=0` leaves it on.
+  - During a local game without Wi-Fi the radio gives up after 1 minute, then
+    looks again for 20 s every 2 minutes. So a Wi-Fi that comes back can be
+    picked up about 2 minutes late; leaving the local game looks at once.
 - **Knob turns are coalesced per seat.** Turns accumulate; ~700 ms after the
   last detent on a seat (or after 2.5 s of continuous turning, or when the
   run would pass ±1000) the run is frozen into one change with a fresh
@@ -425,6 +436,9 @@ Waveshare is the JC3636K**5**18, **not** the K718: don't mix the pin maps.
   external power, how far load (radio, backlight, LEDs) pulls the level down, how
   well the curve fits the cell, and what the pin reads with no cell connected;
 - the captive portal on iOS/Android; Wi-Fi reconnect behaviour;
+- power saving: that the panel wakes cleanly from sleep, that access points keep
+  a counter whose modem sleeps longer, that Wi-Fi restarts after the radio was
+  off, and what any of it saves;
 - everything about the Waveshare board.
 
 ## Development without hardware
@@ -528,8 +542,8 @@ Exactly what ran, on 2026-12-29 (Linux host, PlatformIO 6.2.0; the live API run 
 
 | What | How | Result |
 |---|---|---|
-| Host unit tests | `pio test -e native` — 8 Unity suites over `lib/tcgd_core`: protocol + URLs + backoff, the per-seat sync engine, the App state machine (every status the contract names, both channels, no Wi-Fi, pairing), the local game (every way in, saving, menu and replace-warning taps, Wi-Fi and pairing changes under it), layout/hit-test for 1..12 seats + knob + gestures + renderer + seat colours, vibration + LED ring logic (including the flash-rate limit and a local game's ring), the LED brightness setting (also next to a saved local game), battery level + where its indicator is drawn (also over a local game), the version on every screen but the counters, when the setup hotspot opens and closes and which requests it answers | **147/147 pass** |
-| Firmware compiles | `pio run -e jc3636k718c -e ws-knob-18` on `platformio/espressif32@8.0.0` (arduino-esp32 3.3.12), GFX Library for Arduino 1.7.0, WiFiManager 2.0.17, ArduinoJson 7.2.1 | **both build**, no warnings in this repo's code. `jc3636k718c`: RAM 52,840 B (16.1 % of 320 KB), flash 1,501,646 B (22.9 % of the 6.25 MB app slot); `ws-knob-18`: RAM 52,496 B, flash 1,489,434 B. `-t merged` writes a 1.60 MB full image |
+| Host unit tests | `pio test -e native` — 9 Unity suites over `lib/tcgd_core`: protocol + URLs + backoff, the per-seat sync engine, the App state machine (every status the contract names, both channels, no Wi-Fi, pairing), the local game (every way in, saving, menu and replace-warning taps, Wi-Fi and pairing changes under it), layout/hit-test for 1..12 seats + knob + gestures + renderer + seat colours, vibration + LED ring logic (including the flash-rate limit and a local game's ring), the LED brightness setting (also next to a saved local game), battery level + where its indicator is drawn (also over a local game), the version on every screen but the counters, when the setup hotspot opens and closes and which requests it answers, when the processor, modem and radio save power | **157/157 pass** |
+| Firmware compiles | `pio run -e jc3636k718c -e ws-knob-18` on `platformio/espressif32@8.0.0` (arduino-esp32 3.3.12), GFX Library for Arduino 1.7.0, WiFiManager 2.0.17, ArduinoJson 7.2.1 | **both build**, no warnings in this repo's code. `jc3636k718c`: RAM 52,976 B (16.2 % of 320 KB), flash 1,503,438 B (22.9 % of the 6.25 MB app slot); `ws-knob-18`: RAM 52,632 B, flash 1,491,118 B. `-t merged` writes a 1.60 MB full image |
 | Simulator vs mock server | `python3 -m unittest tools/test_tools.py` — 16 scenarios: pairing (incl. rate-limited and expired codes), start + coalesced write, long poll of an app-side change, a lost response retried byte for byte and answered `duplicate`, 503 backoff, finish (both the poll-first and the `409` path), delete, revoke → re-pair, token reuse + picking a listed game, LED brightness kept across unpairing and a restart, replay after a Wi-Fi drop composing with an app-side change, a local game before any Wi-Fi and across restarts, brightness and a local game kept together, rendering | **16/16 pass** |
 | Simulator vs the real TCGLense API | `tools/live_e2e.py` against the API built from `PNRxA/tcglense` branch `feat/life-counter-device` at commit `86c2eed` (SQLite, `SEED_DUMMY_DATA=true`, `LIFE_DEVICES_ENABLED=true`, port 18080), signed in as the seeded account | **13/13 steps pass**: pair (code + QR URL, preview, approve, token), the app shows the device online, start a 4-seat Commander game, a −3 turn lands as one `adjust` event, a lost answer is resent with the same `change_id` and answered `duplicate: true` (applied once), an app-side change reaches the device through the long poll in ~0.04 s, device and app deltas compose after a spell without Wi-Fi, a finish seen by the poll drops the buffered change, a write meeting a finished game gets `409 game_finished` → dropped → re-read → results, rematch, delete → back to the list, a game started in the app is listed and opened, unpair → `401` → token wiped → new code |
 | Flash script | `python3 -m unittest tools/test_flash.py` — `scripts/flash.sh --dry-run` paths, checksums, port detection, image-kind checks, constants vs the real build's `flash_args.json` | **14/14 pass** (never run against a device) |
@@ -623,6 +637,19 @@ Do these in order with `pio device monitor` open (USB CDC, 115200).
     voltage ÷ the one read. Plug in again: `USB` returns. Still a percentage
     with USB in and the cell full: the charger's output is below `externalOnMv`
     (`lib/tcgd_core/src/battery.h`).
+20. **Saving power.** The log says `CPU 80 MHz` 3 s after the last input and
+    `Wi-Fi modem sleep: long` after 30 s; a touch or detent brings back
+    `CPU 240 MHz` and `short`. Then:
+    - Spin the knob fast right after a pause: every detent still counts.
+    - Let the backlight go off and wake it, several times, also right after it
+      went off: the current screen comes up without noise, a white flash or an old
+      picture. If not, build with `-DTCGD_PANEL_SLEEP=0`.
+    - Leave a tracked game idle for an hour: no `NO WI-FI`, and a change in the
+      app still shows within about a second.
+    - Router off, open a local game: after a minute the log says `radio off for a
+      while`. Router on: it reconnects within about 2.5 minutes; again, but
+      leaving the local game: it reconnects at once. Save a new Wi-Fi in the setup
+      page after such a pause: it must survive a restart.
 
 Please report what you find (and fix this README and `src/board_pins.h`) so
 the assumptions above become facts.
@@ -647,7 +674,8 @@ the assumptions above become facts.
 src/                 Arduino glue: board_pins.h (THE pin map), display (ST77916 QSPI),
                      touch (CST816), knob (esp_timer sampling), HTTPS transport,
                      NVS storage, WiFiManager portal, haptics (DRV2605L), leds
-                     (WS2812 ring), battery_adc (battery voltage), main (tasks + UI loop)
+                     (WS2812 ring), battery_adc (battery voltage), power (CPU clock, modem
+                     sleep), main (tasks + UI loop)
 lib/tcgd_core/       pure C++ (no Arduino): protocol, game_sync (coalescing,
                      change_id, retries), app (state machine),
                      offline_game (the one local game kept on the counter), layout
@@ -655,7 +683,8 @@ lib/tcgd_core/       pure C++ (no Arduino): protocol, game_sync (coalescing,
                      (what the motor and LEDs do), battery (voltage -> level
                      or external power), canvas + screens (the renderer),
                      portal_policy + portal_guard (when the setup hotspot opens
-                     and closes, which requests it answers), backoff, url, font
+                     and closes, which requests it answers), power_policy (CPU
+                     clock, modem sleep, radio rest), backoff, url, font
 lib/qrcodegen/       Project Nayuki's QR Code generator (C), vendored, MIT
 test/                Unity suites for lib/tcgd_core (pio test -e native)
 tools/               sim/ (lifesim), build_sim.sh, mock_server.py, simdriver.py,

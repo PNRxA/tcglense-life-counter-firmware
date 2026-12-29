@@ -8,8 +8,12 @@ namespace tcgd {
 class Display {
  public:
   bool begin();
-  void push(uint16_t* frame);       // LCD_WIDTH x LCD_HEIGHT RGB565
-  void backlight(uint16_t level);   // 0..1023
+  // LCD_WIDTH x LCD_HEIGHT RGB565. While the panel sleeps the frame is only
+  // remembered, so the buffer must stay valid; waking shows what it holds then.
+  void push(uint16_t* frame);
+  // 0..1023. 0 also puts the panel to sleep; raising it again wakes the panel
+  // first, which blocks for 120-240 ms plus a push.
+  void backlight(uint16_t level);
 };
 
 }  // namespace tcgd
