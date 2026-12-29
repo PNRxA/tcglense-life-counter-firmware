@@ -185,6 +185,41 @@ class EndToEnd(unittest.TestCase):
         s2.cmd("state")
         self.assertEqual(fields(s2.next_line("STATE", 5))["led"], "5")
 
+    def test_led_brightness_and_offline_game_survive_together(self):
+        def kept():
+            with open(self.state_file) as f:
+                return json.load(f)
+
+        m, s, gid = self.paired_in_game()
+        s.cmd("back")
+        s.cmd("offline-new 2 20")
+        s.cmd("turn 1 -5")
+        s.cmd("back")
+        s.next_line("OFFLINE_SAVED lives=20,15", 5)
+        for c in ("expect-screen picker", "long", "expect-screen settings", "knob -9", "knob 1", "tap 180 180",
+                  "knob 3", "tap 180 180"):
+            s.cmd(c)
+        s.next_line("LED brightness=40", 5)
+        self.assertEqual(kept()["offline_game"], "1;20;1;20,15")
+        self.assertIn("token", kept())
+        s.close()
+        # Both are back, each saved without losing the other, and outlast the pairing.
+        s = simdriver.Sim(m.url, self.state_file)
+        self.addCleanup(s.close)
+        s.next_line("OFFLINE_LOADED seats=2 lives=20,15", 5)
+        s.next_line("GAMES", 15)
+        s.cmd("offline-resume")
+        s.cmd("knob 1")
+        s.cmd("state")
+        st = fields(s.next_line("STATE", 5))
+        self.assertEqual((st["led"], st["offline_lives"]), ("40", "20,16"))
+        s.cmd("back")
+        s.next_line("OFFLINE_SAVED lives=20,16", 5)
+        m.post("/mock/revoke")
+        s.next_line("UNAUTHORIZED", 30)
+        s.close()
+        self.assertEqual((kept()["led_brightness"], kept()["offline_game"]), (40, "1;20;1;20,16"))
+
     def test_token_is_reused_and_games_listed(self):
         m, s, gid = self.paired_in_game()
         s.close()
@@ -221,6 +256,69 @@ class EndToEnd(unittest.TestCase):
         s.next_line("PAIR ", 10)
         s.next_line("PAIR_EXPIRED", 10)
         s.next_line("PAIR ", 10)
+
+    def test_offline_game_without_wifi_and_across_restarts(self):
+        # Never online: no server is even listening.
+        def sim(url, *args):
+            s = simdriver.Sim(url, self.state_file, echo=bool(os.environ.get("SIM_ECHO")), args=args)
+            self.addCleanup(s.close)
+            return s
+
+        s = sim("http://127.0.0.1:1", "--wifi", "portal")
+        s.cmd("expect-screen wifi-setup")
+        s.cmd("offline-new 4 40")
+        s.cmd("expect-screen offline-game")
+        s.next_line("OFFLINE_START seats=4 life=40", 5)
+        s.next_line("OFFLINE_SAVED lives=40,40,40,40", 5)
+        s.cmd("turn 2 -3")
+        s.cmd("expect-life 2 37")
+        s.next_line("OFFLINE_SAVED lives=40,40,37,40", 5)  # by itself, ~2 s later
+        self.assertEqual(os.stat(self.state_file).st_mode & 0o777, 0o600)
+        s.close()
+
+        s = sim("http://127.0.0.1:1", "--wifi", "down")
+        s.next_line("OFFLINE_LOADED seats=4 lives=40,40,37,40", 5)
+        s.cmd("expect-screen wifi-connecting")
+        s.cmd("offline-resume")
+        s.cmd("expect-life 2 37")
+        s.cmd("back")
+        s.cmd("offline-new 2 20")
+        s.cmd("expect-screen offline-replace")
+        s.cmd("offline-keep")
+        s.cmd("expect-screen offline-new")
+        s.cmd("back")
+        s.cmd("offline-resume")
+        s.cmd("expect-life 2 37")
+        s.close()
+
+        # Online now: pairing completes and the token goes underneath the game.
+        m = Mock("--auto-approve", "1.5")
+        self.addCleanup(m.stop)
+        s = sim(m.url)
+        s.next_line("PAIR ", 10)
+        s.cmd("offline-new 2 20")
+        s.cmd("offline-replace")
+        s.cmd("turn 1 -5")
+        s.next_line("APPROVED", 20)
+        s.cmd("expect-screen offline-game")
+        s.cmd("wifi down")
+        s.cmd("knob -1")
+        s.cmd("wifi up")
+        s.cmd("expect-life 1 14")
+        s.cmd("sleep 500")
+        self.assertEqual(s.has("GAMES"), [])
+        s.cmd("back")
+        s.next_line("OFFLINE_SAVED lives=20,14", 5)
+        s.cmd("expect-screen picker")
+        s.next_line("GAMES", 10)
+        self.assertEqual(m.state()["games"], [])  # never uploaded
+        # Losing the pairing doesn't lose the game.
+        m.post("/mock/revoke")
+        s.next_line("UNAUTHORIZED", 30)
+        s.cmd("offline-resume")
+        s.cmd("expect-life 1 14")
+        with open(self.state_file) as f:
+            self.assertEqual(json.load(f), {"offline_game": "1;20;1;20,14"})
 
     def test_render_and_layouts(self):
         m, s, gid = self.paired_in_game(players=12)

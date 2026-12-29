@@ -7,6 +7,7 @@
 
 #include "canvas.h"
 #include "feedback.h"
+#include "fixtures.h"
 #include "screens.h"
 
 using namespace tcgd;
@@ -325,6 +326,98 @@ void test_ring_preview() {
   TEST_ASSERT_TRUE(r.all(kOff));
 }
 
+void test_ring_input_offline_game() {
+  FakeStorage st;
+  FakeRng rng;
+  App app(AppConfig(), st, rng);
+  StoredSettings s;
+  s.server = "https://t.example";
+  s.offlineGame = "1;40;1;40,37";
+  s.ledBrightness = 40;
+  app.begin(s, 0);
+  RingInput in = ringInput(app, kOn, 0);
+  TEST_ASSERT_FALSE(in.allowed);  // never been online
+  TEST_ASSERT_TRUE(in.offline);
+  app.setWifi(WifiState::Up, 0);
+  app.setWifi(WifiState::Connecting, 0);
+  TEST_ASSERT_TRUE(ringInput(app, kOn, 0).offline);
+  Gesture tap;
+  tap.type = GestureType::Tap;
+  tap.x = 180;
+  tap.y = kOfflineButtonY;
+  app.onGesture(tap, 0);
+  in = ringInput(app, kOn, 0);  // the menu: dark, no warning
+  TEST_ASSERT_TRUE(in.allowed);
+  TEST_ASSERT_FALSE(in.offline || in.retrying || in.inGame);
+  app.onGesture(tap, 0);
+  TEST_ASSERT_TRUE(app.screen() == Screen::OfflineGame);
+  in = ringInput(app, ScreenPower::Dim, 0);
+  TEST_ASSERT_TRUE(in.allowed && in.inGame && in.power == ScreenPower::Dim);
+  TEST_ASSERT_FALSE(in.offline || in.retrying);
+  TEST_ASSERT_EQUAL_HEX16(kSeatPalette[1].selected, in.seatColor);
+  TEST_ASSERT_EQUAL(37, in.life);
+  TEST_ASSERT_EQUAL(40, in.brightness);
+  // The ring of any game at that brightness: steady, also when the screen has
+  // dimmed, and a flash per turn. All of it without Wi-Fi, and no red for that.
+  RingLogic ring;
+  LedColor px[13];
+  const LedColor seat = ledColor(kSeatPalette[1].selected, ledLevel(40));
+  auto all = [&](uint64_t t, ScreenPower power, const LedColor& want) {
+    ring.update(ringInput(app, power, t), t, px, 13);
+    for (const LedColor& p : px) TEST_ASSERT_TRUE_MESSAGE(p == want, std::to_string(t).c_str());
+  };
+  all(0, kOn, seat);
+  all(1000, ScreenPower::Dim, seat);
+  uint64_t t = 2000;
+  for (int d : {-1, 1}) {
+    app.onKnob(d, t);
+    all(t, kOn, kOff);
+    all(t + 100, kOn, d < 0 ? LedColor{102, 0, 0} : LedColor{0, 102, 0});
+    all(t + 500, kOn, kOff);
+    all(t + 600, kOn, seat);
+    t += 2000;
+  }
+  tap.y = 90;  // the other seat: its colour, no flash
+  tap.x = 90;
+  app.onGesture(tap, t);
+  if (app.offlineGame().selected() == 1) {
+    tap.x = 270;
+    tap.y = 270;
+    app.onGesture(tap, t);
+  }
+  TEST_ASSERT_EQUAL(0, app.offlineGame().selected());
+  all(t, kOn, ledColor(kSeatPalette[0].selected, ledLevel(40)));
+  // Off while the hotspot is up, offline game or not.
+  app.setWifi(WifiState::Portal, 200);
+  TEST_ASSERT_FALSE(ringInput(app, kOn, 200).allowed);
+}
+
+void test_ring_input_brightness_edit() {
+  FakeStorage st;
+  FakeRng rng;
+  AppConfig cfg;
+  cfg.ledRing = true;
+  App app(cfg, st, rng);
+  StoredSettings s;
+  s.server = s.tokenServer = "https://t.example";
+  s.token = "tcgd_" + std::string(64, 'b');
+  app.begin(s, 0);
+  app.setWifi(WifiState::Up, 0);
+  Gesture g;
+  g.type = GestureType::LongPress;
+  app.onGesture(g, 0);
+  app.onKnob(1, 0);
+  TEST_ASSERT_FALSE(ringInput(app, kOn, 0).preview);
+  g.type = GestureType::Tap;
+  g.x = g.y = 180;
+  app.onGesture(g, 0);
+  app.onKnob(3, 0);
+  RingInput in = ringInput(app, kOn, 0);
+  TEST_ASSERT_TRUE(in.allowed && in.preview && !in.inGame);
+  TEST_ASSERT_EQUAL_HEX16(kSeatPalette[0].selected, in.previewColor);
+  TEST_ASSERT_EQUAL(kLedBrightnessDefault + 3 * kLedBrightnessStep, in.brightness);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_haptic_effects);
@@ -341,5 +434,7 @@ int main(int, char**) {
   RUN_TEST(test_ring_never_strobes);
   RUN_TEST(test_ring_warnings);
   RUN_TEST(test_ring_preview);
+  RUN_TEST(test_ring_input_offline_game);
+  RUN_TEST(test_ring_input_brightness_edit);
   return UNITY_END();
 }

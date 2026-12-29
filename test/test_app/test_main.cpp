@@ -751,6 +751,7 @@ void test_revision_moves_only_when_a_detent_does_something() {
   TEST_ASSERT_TRUE(r.app.screen() == Screen::Picker);
   moved(20);
   TEST_ASSERT_FALSE(moved(1));  // the end of the list
+  moved(-1);  // from "Local game" to "New game"
   r.tap(180, 180);
   TEST_ASSERT_TRUE(r.app.screen() == Screen::NewGame);
   r.tap(180, kFormRowY[0]);

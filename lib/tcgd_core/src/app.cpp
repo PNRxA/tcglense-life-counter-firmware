@@ -31,6 +31,10 @@ const char* screenName(Screen s) {
     case Screen::Game: return "game";
     case Screen::Finished: return "finished";
     case Screen::Settings: return "settings";
+    case Screen::OfflineMenu: return "offline-menu";
+    case Screen::OfflineNew: return "offline-new";
+    case Screen::OfflineReplace: return "offline-replace";
+    case Screen::OfflineGame: return "offline-game";
   }
   return "?";
 }
@@ -95,6 +99,7 @@ bool App::paired() const {
 }
 
 Screen App::screen() const {
+  if (offlineOpen_) return offlineScreen_;
   if (wifi_ == WifiState::Portal) return Screen::WifiSetup;
   if (!everOnline_) return Screen::WifiConnecting;
   if (!paired() && screen_ != Screen::Settings) return Screen::Pairing;
@@ -116,6 +121,14 @@ void App::begin(const StoredSettings& s, uint64_t nowMs) {
   editBrightness_ = false;
   screen_ = paired() ? Screen::Picker : Screen::Pairing;
   listStale_ = true;
+  if (!s.offlineGame.empty()) {
+    if (offline_.decode(s.offlineGame)) {
+      offlineSaved_ = s.offlineGame;
+      log("OFFLINE_LOADED seats=" + std::to_string(offline_.seats()) + " lives=" + offline_.lives());
+    } else {
+      log("OFFLINE_BAD");  // unreadable: as if there were none
+    }
+  }
   (void)nowMs;
   touch();
 }
@@ -136,7 +149,7 @@ void App::setServer(const std::string& url, uint64_t nowMs) {
   syncs_.clear();
   openGameId_ = 0;
   pairing_ = Pairing();
-  games_.clear();
+  setGames({});
   gamesLoaded_ = false;
   start_ = StartRequest();
   for (int i = 0; i < 2; i++) {
@@ -284,7 +297,7 @@ void App::wipeCredential(const std::string& why, uint64_t nowMs) {
   openGameId_ = 0;
   needRead_ = false;
   pairing_ = Pairing();
-  games_.clear();
+  setGames({});
   gamesLoaded_ = false;
   start_ = StartRequest();
   screen_ = Screen::Pairing;
@@ -380,9 +393,19 @@ void App::gameGone(long long gameId, uint64_t nowMs) {
     toPicker(nowMs);
     toast("That game was deleted", nowMs);
   }
-  games_.erase(std::remove_if(games_.begin(), games_.end(), [&](const DeviceGame& g) { return g.id == gameId; }),
-               games_.end());
+  std::vector<DeviceGame> left = games_;
+  left.erase(std::remove_if(left.begin(), left.end(), [&](const DeviceGame& g) { return g.id == gameId; }), left.end());
+  setGames(std::move(left));
   reapSyncs();
+}
+
+void App::setGames(std::vector<DeviceGame> list) {
+  // "Local game" keeps the focus, wherever it moves to.
+  bool offline = pickerFocus_ > (int)games_.size();
+  games_.swap(list);
+  int newGame = (int)games_.size();
+  if (offline) pickerFocus_ = newGame + 1;
+  else if (pickerFocus_ > newGame) pickerFocus_ = newGame;
 }
 
 void App::reapSyncs() {
@@ -406,7 +429,7 @@ void App::requestStart(const std::string& body, uint64_t nowMs) {
 }
 
 bool App::pollWanted() const {
-  if (!paired() || screen_ != Screen::Game || needRead_) return false;
+  if (offlineOpen_ || !paired() || screen_ != Screen::Game || needRead_) return false;
   const GameSync* s = openSync();
   return s && s->hasGame() && !s->game().finished();
 }
@@ -421,6 +444,10 @@ void App::tick(uint64_t nowMs) {
     if (s->bufferedCount() + s->frozenCount() != before) touch();
   }
   reapSyncs();
+  if (offline_.tick(nowMs)) touch();
+  if (offlineUnsaved_ && nowMs >= offlineRetryAtMs_ &&
+      (nowMs - offlineLastTurnMs_ >= cfg_.offlineSaveQuietMs || nowMs - offlineFirstTurnMs_ >= cfg_.offlineSaveMaxMs))
+    saveOffline(nowMs, true);
   // The settings can close under the user (portal, unpaired, another server).
   if (editBrightness_ && (screen() != Screen::Settings || nowMs >= editUntil_)) finishBrightnessEdit();
   if (screen_ == Screen::Picker && paired() && nowMs - listAtMs_ >= cfg_.listRefreshMs) listStale_ = true;
@@ -465,6 +492,7 @@ bool App::nextRequest(Channel ch, uint64_t nowMs, HttpRequest& req, uint32_t& ti
   timeoutMs = cfg_.mainTimeoutMs;
   if (!paired()) {
     if (!pairing_.active) {
+      if (offlineOpen_) return false;  // nobody would see the code
       o.op = Op::Pair;
       req.method = "POST";
       req.path = pairPath();
@@ -523,7 +551,7 @@ bool App::nextRequest(Channel ch, uint64_t nowMs, HttpRequest& req, uint32_t& ti
       return true;
     }
   }
-  if (screen_ == Screen::Picker && listStale_) {
+  if (screen_ == Screen::Picker && listStale_ && !offlineOpen_) {
     o.op = Op::List;
     req.method = "GET";
     req.path = gamesPath(cfg_.listLimit);
@@ -646,9 +674,8 @@ void App::handleMain(Outstanding& o, const HttpResponse& r, uint64_t nowMs) {
         return netFail(Channel::Main, "list", e, nowMs);
       }
       netOk(Channel::Main);
-      games_.swap(list);
+      setGames(std::move(list));
       gamesLoaded_ = true;
-      if (pickerFocus_ > (int)games_.size()) pickerFocus_ = (int)games_.size();
       std::string ids;
       for (size_t i = 0; i < games_.size(); i++) ids += (i ? "," : "") + std::to_string(games_[i].id);
       log("GAMES n=" + std::to_string(games_.size()) + " ids=" + ids);
@@ -780,10 +807,10 @@ void App::handleMain(Outstanding& o, const HttpResponse& r, uint64_t nowMs) {
 
 void App::onKnob(int steps, uint64_t nowMs) {
   if (steps == 0) return;
+  if (offlineOpen_) return onOfflineKnob(steps, nowMs);
   switch (screen()) {
     case Screen::Picker: {
-      int n = (int)games_.size();
-      int f = std::max(0, std::min(n, pickerFocus_ + steps));
+      int f = std::max(0, std::min(pickerItems() - 1, pickerFocus_ + steps));
       if (f != pickerFocus_) {
         pickerFocus_ = f;
         touch();
@@ -836,6 +863,8 @@ void App::onKnob(int steps, uint64_t nowMs) {
 
 void App::onGesture(const Gesture& g, uint64_t nowMs) {
   if (g.type == GestureType::None) return;
+  if (offlineOpen_) return onOfflineGesture(g, nowMs);
+  if (hasOfflineButton(screen()) && g.type == GestureType::Tap && offlineButtonAt(g.x, g.y)) return openOffline(nowMs);
   switch (screen()) {
     case Screen::WifiSetup:
       if (isBack(g) && portalClosable_) portalCloseRequested_ = true;
@@ -874,7 +903,14 @@ void App::onPickerGesture(const Gesture& g, uint64_t nowMs) {
   }
   if (g.type == GestureType::SwipeUp) return onKnob(1, nowMs);
   if (g.type == GestureType::SwipeDown) return onKnob(-1, nowMs);
-  if (g.type != GestureType::Tap || starting()) return;
+  if (g.type != GestureType::Tap) return;
+  if (pickerFocus_ > (int)games_.size()) {
+    // A queued start can be stuck behind lost Wi-Fi or a backoff: it goes on
+    // underneath. One already sent is answered or times out soon.
+    if (!start_.inFlight) openOffline(nowMs);
+    return;
+  }
+  if (starting()) return;
   if (pickerFocus_ < (int)games_.size()) {
     DeviceGame copy = games_[pickerFocus_];
     openGame(copy.id, &copy, nowMs);
@@ -970,6 +1006,136 @@ void App::onSettingsGesture(const Gesture& g, uint64_t nowMs) {
     case SettingsRow::Back:
       setScreen(back);
       break;
+  }
+}
+
+// ---- the offline game --------------------------------------------------------------------
+
+bool hasOfflineButton(Screen s) {
+  return s == Screen::WifiSetup || s == Screen::WifiConnecting || s == Screen::Pairing;
+}
+
+void App::showOffline(Screen s) {
+  offlineOpen_ = true;
+  offlineScreen_ = s;
+  touch();
+}
+
+void App::openOffline(uint64_t) {
+  offlineMenuFocus_ = 0;
+  offlineForm_.focus = OfflineForm::Players;
+  showOffline(offline_.exists() ? Screen::OfflineMenu : Screen::OfflineNew);
+}
+
+void App::closeOffline(uint64_t) {
+  offlineOpen_ = false;
+  listStale_ = true;
+  touch();
+}
+
+void App::startOffline(uint64_t nowMs) {
+  offline_.start(offlineForm_.players, offlineForm_.life);
+  log("OFFLINE_START seats=" + std::to_string(offline_.seats()) + " life=" + std::to_string(offline_.startingLife()));
+  saveOffline(nowMs);
+  showOffline(Screen::OfflineGame);
+}
+
+// `retry`: from tick(), so only the first failure of a row shows a message.
+void App::saveOffline(uint64_t nowMs, bool retry) {
+  std::string s = offline_.encode();
+  if (s != offlineSaved_) {
+    if (!storage_.saveOfflineGame(s)) {
+      log("OFFLINE_SAVE_FAILED");
+      if (!retry || offlineRetryAtMs_ == 0) toast("Couldn't save the local game", nowMs);
+      offlineUnsaved_ = true;
+      offlineRetryAtMs_ = nowMs + cfg_.offlineSaveRetryMs;
+      return;
+    }
+    offlineSaved_ = s;
+    log("OFFLINE_SAVED lives=" + offline_.lives());
+  }
+  offlineUnsaved_ = false;
+  offlineRetryAtMs_ = 0;
+}
+
+void App::onOfflineKnob(int steps, uint64_t nowMs) {
+  switch (offlineScreen_) {
+    case Screen::OfflineMenu: {
+      int f = std::max(0, std::min(kOfflineMenuItems - 1, offlineMenuFocus_ + steps));
+      if (f != offlineMenuFocus_) {
+        offlineMenuFocus_ = f;
+        touch();
+      }
+      break;
+    }
+    case Screen::OfflineNew: {
+      OfflineForm before = offlineForm_;
+      if (offlineForm_.focus == OfflineForm::Players)
+        offlineForm_.players = std::max(1, std::min(kMaxSeats, offlineForm_.players + steps));
+      else if (offlineForm_.focus == OfflineForm::Life)
+        offlineForm_.life = stepLife(offlineForm_.life, steps);
+      if (offlineForm_.players != before.players || offlineForm_.life != before.life) touch();
+      break;
+    }
+    case Screen::OfflineReplace:
+      if ((steps > 0) != offlineReplaceFocus_) {
+        offlineReplaceFocus_ = steps > 0;
+        touch();
+      }
+      break;
+    default:
+      if (!offline_.turn(steps, nowMs)) break;
+      if (!offlineUnsaved_) offlineFirstTurnMs_ = nowMs;
+      offlineUnsaved_ = true;
+      offlineLastTurnMs_ = nowMs;
+      touch();
+      break;
+  }
+}
+
+void App::onOfflineGesture(const Gesture& g, uint64_t nowMs) {
+  bool tap = g.type == GestureType::Tap;
+  if (!tap && !isBack(g)) return;
+  switch (offlineScreen_) {
+    case Screen::OfflineMenu: {
+      // A row's own tap; anywhere else, the focused row's.
+      int row = tap ? tapRowAt(kOfflineMenuRows, g.x, g.y) : -1;
+      if (row >= 0) offlineMenuFocus_ = row;
+      if (!tap || offlineMenuFocus_ == 2) return closeOffline(nowMs);
+      if (offlineMenuFocus_ == 0) {
+        log("OFFLINE_RESUME seats=" + std::to_string(offline_.seats()) + " lives=" + offline_.lives());
+        return showOffline(Screen::OfflineGame);
+      }
+      offlineForm_.focus = OfflineForm::Players;
+      return showOffline(Screen::OfflineNew);
+    }
+    case Screen::OfflineNew: {
+      if (!tap) return offline_.exists() ? showOffline(Screen::OfflineMenu) : closeOffline(nowMs);
+      int row = offlineFormRowAt(g.y);
+      if (row < 0) row = (offlineForm_.focus + 1) % 3;  // as on the New-game form
+      offlineForm_.focus = row;
+      touch();
+      if (row != OfflineForm::Start) return;
+      if (!offline_.exists()) return startOffline(nowMs);
+      offlineReplaceFocus_ = false;
+      return showOffline(Screen::OfflineReplace);
+    }
+    case Screen::OfflineReplace: {
+      // Only a tap on "Delete" while it has the focus gives up the saved game.
+      int row = tap ? tapRowAt(kOfflineReplaceRows, g.x, g.y) : 0;
+      if (row < 0) return;
+      if (row == 0) return showOffline(Screen::OfflineNew);
+      if (offlineReplaceFocus_) return startOffline(nowMs);
+      offlineReplaceFocus_ = true;
+      return touch();
+    }
+    default:
+      if (!tap) {
+        saveOffline(nowMs);
+        return closeOffline(nowMs);
+      }
+      if (offline_.select(hitTest(layoutFor(offline_.seats()), (float)g.x, (float)g.y))) touch();
+      return;
   }
 }
 
