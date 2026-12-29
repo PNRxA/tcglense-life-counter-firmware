@@ -22,6 +22,8 @@
 #include <mutex>
 
 #include "app.h"
+#include "battery.h"
+#include "battery_adc.h"
 #include "board_pins.h"
 #include "canvas.h"
 #include "config.h"
@@ -62,6 +64,7 @@ HapticLogic g_hapticLogic;
 LedRing g_leds;
 RingLogic g_ringLogic;
 GestureClassifier g_gestures;
+BatteryMonitor g_battery;
 TouchTransform g_touchMap;
 
 uint16_t* g_frame = nullptr;
@@ -211,6 +214,31 @@ void pollInputs(uint64_t now) {
   }
 }
 
+uint64_t g_batteryDueMs = 0;
+uint64_t g_batteryLogMs = 0;
+
+void logBattery(int mv, const BatteryStatus& s) {
+  if (s.source == PowerSource::Battery) log_i("battery %d mV, %d%%", mv, s.percent);
+  else if (s.source == PowerSource::External) log_i("battery rail %d mV: external power", mv);
+  else log_w("battery reading %d mV is implausible: no indicator", mv);
+}
+
+// Reads the battery when it is due. The first call always does.
+void pollBattery(uint64_t now) {
+  if (PIN_BATTERY_ADC < 0 || now < g_batteryDueMs) return;
+  bool first = g_batteryDueMs == 0;
+  int mv = readBatteryMv();
+  BatteryStatus before = g_battery.status();
+  const BatteryStatus& s = g_battery.update(mv, now);
+  g_batteryDueMs = now + g_battery.nextInMs();
+  if (first || s != before || now - g_batteryLogMs >= BATTERY_LOG_MS) {
+    logBattery(mv, s);
+    g_batteryLogMs = now;
+  }
+  std::lock_guard<std::mutex> l(g_mu);
+  g_app->setBattery(s);
+}
+
 // The motor and the LED ring. Both stay off until the device has been online
 // once and whenever the setup hotspot is open: that is when the radio draws
 // the most, and they run off the same battery. That holds for an offline game
@@ -282,6 +310,10 @@ void setup() {
   g_app = new App(cfg, g_storage, g_rng, appLog);
   g_app->begin(s, nowMs());
   g_app->setPortalInfo(g_apSsid, g_apPassword, "192.168.4.1");
+  BatteryMonitor::Config battery;
+  battery.intervalMs = BATTERY_READ_MS;
+  g_battery = BatteryMonitor(battery);
+  pollBattery(nowMs());  // before the radio starts pulling the voltage down
   log_i("setup hotspot %s / %s; server %s; %s", g_apSsid.c_str(), g_apPassword.c_str(), s.server.c_str(),
         g_app->paired() ? "paired" : "unpaired");
 
@@ -349,6 +381,7 @@ void loop() {
   }
 
   pollInputs(now);
+  pollBattery(now);
 
   // Render when anything visible changed (and at least once a second).
   bool render;

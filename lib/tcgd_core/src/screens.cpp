@@ -60,6 +60,69 @@ void statusRing(const App& app, uint64_t nowMs, Canvas& c) {
   }
 }
 
+constexpr int kBatteryW = 20, kBatteryH = 10, kBatteryNub = 2;
+constexpr int kBatteryLabelX = kBatteryW + kBatteryNub + 4;
+
+std::string batteryLabel(const BatteryStatus& b) {
+  return b.source == PowerSource::External ? std::string("USB") : std::to_string(b.percent) + "%";
+}
+int batteryWidth(const BatteryStatus& b) { return kBatteryLabelX + textWidth(batteryLabel(b).size(), 1); }
+
+// A battery filled to its level with the percentage, or on external power a
+// solid one with a bolt and "USB": the voltage isn't the cell's then. `x` is
+// the left edge, `y` the centre.
+void battery(const BatteryStatus& b, int x, int y, uint16_t ground, Canvas& c) {
+  bool usb = b.source == PowerSource::External;
+  int top = y - kBatteryH / 2;
+  uint16_t line = color::kSeatName, fill = color::kOk;
+  if (usb) line = fill = color::kAccent;
+  else if (b.percent <= kBatteryCritical) line = fill = color::kBad;
+  else if (b.percent <= kBatteryLow) line = fill = color::kWarn;
+  c.fillRect(x, top, kBatteryW, kBatteryH, line);
+  c.fillRect(x + kBatteryW, y - 2, kBatteryNub, 4, line);
+  if (usb) {
+    static const uint8_t kBolt[8] = {0x04, 0x0C, 0x18, 0x3E, 0x1F, 0x06, 0x0C, 0x08};  // 6 wide
+    for (int r = 0; r < 8; r++)
+      for (int i = 0; i < 6; i++)
+        if (kBolt[r] >> (5 - i) & 1) c.setPixel(x + 7 + i, top + 1 + r, ground);
+  } else {
+    c.fillRect(x + 1, top + 1, kBatteryW - 2, kBatteryH - 2, ground);
+    constexpr int kFull = kBatteryW - 4;
+    c.fillRect(x + 2, top + 2, (b.percent * kFull + 99) / 100, kBatteryH - 4, fill);
+  }
+  c.drawText(x + kBatteryLabelX, y, batteryLabel(b), 1, line, Align::Left);
+}
+
+// With `seats` life counters on screen: in the centre disc, above the seat's name.
+// With 1-2 seats there is none, so it goes under the name / on the line between
+// the halves, on a dark pill of its own.
+void gameBattery(const BatteryStatus& b, int seats, Canvas& c) {
+  if (b.source == PowerSource::Unknown) return;
+  int y = seats >= 3 ? 131 : seats == 2 ? kCy : 290, w = batteryWidth(b);
+  if (seats <= 2) c.fillPill(kCx, y, w + 16, 18, color::kCenter);
+  battery(b, kCx - w / 2, y, color::kCenter, c);
+}
+
+// The bottom row of every other screen: the battery, then the version. Too
+// long a version is cut, the battery never is.
+void footer(const App& app, Canvas& c) {
+  constexpr int kY = 336, kGap = 8;
+  const BatteryStatus& b = app.battery();
+  std::string version = app.config().firmware.empty() ? "" : "v" + app.config().firmware;
+  if (b.source == PowerSource::Unknown) {
+    if (!version.empty()) text(c, kY, version, 1, color::kDim);
+    return;
+  }
+  int w = batteryWidth(b), row = w;
+  if (!version.empty()) {
+    version = fitText(version, 2 * halfWidthAt(kY + kBatteryH / 2, 6) - w - kGap, 1);
+    row += kGap + textWidth(version.size(), 1);
+  }
+  int x = kCx - row / 2;
+  battery(b, x, kY, color::kBg, c);
+  c.drawText(x + w + kGap, kY, version, 1, color::kDim, Align::Left);
+}
+
 void toast(const App& app, uint64_t nowMs, Canvas& c, int y = 318) {
   const std::string& m = app.message(nowMs);
   if (m.empty()) return;
@@ -367,7 +430,7 @@ void renderGame(const DeviceGame& g, const int* lives, const int* pending, int s
 
 void renderApp(const App& app, uint64_t nowMs, Canvas& c) {
   c.fill(color::kBg);
-  bool counters = false;  // the life counters fill the screen: no room for anything else
+  int counters = 0;  // the seats of the game on screen: they fill it, no room for anything else
   switch (app.screen()) {
     case Screen::WifiSetup: wifiSetup(app, c); break;
     case Screen::WifiConnecting: wifiConnecting(app, nowMs, c); break;
@@ -380,7 +443,7 @@ void renderApp(const App& app, uint64_t nowMs, Canvas& c) {
     case Screen::OfflineNew: offlineNew(app, nowMs, c); break;
     case Screen::OfflineReplace: offlineReplace(app, c); break;
     case Screen::OfflineGame:
-      counters = true;
+      counters = app.offlineGame().seats();
       offlineGame(app.offlineGame(), c);
       break;
     case Screen::Game: {
@@ -390,7 +453,7 @@ void renderApp(const App& app, uint64_t nowMs, Canvas& c) {
         break;
       }
       const DeviceGame& g = s->game();
-      counters = !g.players.empty();
+      counters = (int)g.players.size();
       int lives[kMaxSeats] = {0}, pend[kMaxSeats] = {0};
       for (size_t i = 0; i < g.players.size() && i < (size_t)kMaxSeats; i++) {
         lives[i] = s->displayLife(i);
@@ -404,8 +467,8 @@ void renderApp(const App& app, uint64_t nowMs, Canvas& c) {
       break;
     }
   }
-  const std::string& version = app.config().firmware;
-  if (!counters && !version.empty()) text(c, 336, "v" + version, 1, color::kDim);
+  if (counters > 0) gameBattery(app.battery(), counters, c);
+  else footer(app, c);
   statusRing(app, nowMs, c);
   // Clear of the "Local game" button and of the lower seats.
   bool top = hasOfflineButton(app.screen()) || app.screen() == Screen::Game || app.screen() == Screen::OfflineGame;

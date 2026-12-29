@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "app.h"
+#include "battery.h"
 #include "canvas.h"
 #include "layout.h"
 #include "png.h"
@@ -67,6 +68,8 @@ Commands:
                           (searches from just after the previous wait's match)
   sleep MS                let time pass
   wifi up|down|portal     simulate Wi-Fi coming and going, or the setup hotspot open
+  battery MV|off          the battery rail reads MV millivolts (>= 4300: external power;
+                          implausible, e.g. 0, or off: unknown, nothing is drawn)
   lose-response N        (test hook) the next N life writes reach the server but
                           their answers are dropped, as if the connection died
   poll off|on             (test hook) hold back the long-poll channel, e.g. to make a
@@ -303,6 +306,13 @@ class Sim {
       WifiState st;
       if (!parseWifi(arg(1), st)) return usage(line);
       app_->setWifi(st, nowMs());
+      return 0;
+    }
+    if (c == "battery") {
+      if (w.size() < 2) return usage(line);
+      BatteryMonitor m;  // a fresh one: its first reading counts at once
+      std::lock_guard<std::mutex> l(mu_);
+      app_->setBattery(m.update((int)num(1), nowMs()));  // "off" reads as 0
       return 0;
     }
     if (c == "lose-response") {

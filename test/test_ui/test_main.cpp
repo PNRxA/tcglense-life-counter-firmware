@@ -584,11 +584,11 @@ struct Pair {
   FakeRng rng;
   std::unique_ptr<App> apps[2];
   std::vector<uint16_t> buf[2];
-  Pair() {
+  explicit Pair(bool ring = true) {
     for (int i = 0; i < 2; i++) {
       AppConfig cfg;
       cfg.firmware = i ? "0.2.1" : "";
-      cfg.ledRing = true;
+      cfg.ledRing = ring;
       apps[i].reset(new App(cfg, st, rng));
       StoredSettings s;
       s.server = "https://t.example";
@@ -791,6 +791,377 @@ void test_version_on_finished_and_long() {
         TEST_ASSERT_EQUAL_HEX16(a[(size_t)y * 360 + x], b[(size_t)y * 360 + x]);
 }
 
+// ---- battery indicator --------------------------------------------------------------
+
+static BatteryStatus onBattery(int percent) {
+  BatteryStatus s;
+  s.source = PowerSource::Battery;
+  s.percent = percent;
+  return s;
+}
+static BatteryStatus onUsb() {
+  BatteryStatus s;
+  s.source = PowerSource::External;
+  return s;
+}
+
+static std::vector<uint16_t> rendered(const App& app, uint64_t now) {
+  std::vector<uint16_t> buf(360 * 360, 0);
+  Canvas c(360, 360, buf.data());
+  renderApp(app, now, c);
+  return buf;
+}
+
+// The seats of the life counters on screen, 0 on any other screen.
+static size_t seatsOnScreen(const App& app) {
+  if (app.screen() == Screen::OfflineGame) return app.offlineGame().seats();
+  const GameSync* s = app.screen() == Screen::Game ? app.openSync() : nullptr;
+  return s && s->hasGame() ? s->game().players.size() : 0;
+}
+
+// The indicator (and the version beside it, where that is shown), with 2 px
+// around, must lie inside the status ring and cover nothing but the plain
+// background of the screen. `bare`: the same app without a version.
+static void checkBatteryIsClear(App& app, App& bare, uint64_t now, const std::string& what) {
+  app.setBattery(BatteryStatus());
+  bare.setBattery(BatteryStatus());
+  std::vector<uint16_t> unknown = rendered(app, now), plain = rendered(bare, now);
+  std::vector<uint16_t> grounds = {color::kBg};
+  size_t seats = seatsOnScreen(app);
+  if (seats >= 3) grounds = {color::kCenter};
+  if (seats == 1 || seats == 2)
+    for (size_t i = 0; i < seats; i++) {
+      grounds.push_back(kSeatPalette[i].dim);
+      grounds.push_back(kSeatPalette[i].selected);
+    }
+  for (const BatteryStatus& b : {onBattery(100), onBattery(0), onUsb()}) {
+    app.setBattery(b);
+    std::vector<uint16_t> with = rendered(app, now);
+    int x0 = 360, y0 = 360, x1 = -1, y1 = -1;
+    for (int y = 0; y < 360; y++)
+      for (int x = 0; x < 360; x++)
+        if (with[y * 360 + x] != plain[y * 360 + x]) {
+          x0 = std::min(x0, x), x1 = std::max(x1, x);
+          y0 = std::min(y0, y), y1 = std::max(y1, y);
+        }
+    TEST_ASSERT_TRUE_MESSAGE(x1 - x0 >= 35 && y1 - y0 >= 9, what.c_str());
+    TEST_ASSERT_INT_WITHIN_MESSAGE(2, 360, x0 + x1 + 1, what.c_str());  // centred
+    if (seats == 0) TEST_ASSERT_TRUE_MESSAGE(y0 == 331 && y1 == 340, what.c_str());  // one row
+    for (int y = y0 - 2; y <= y1 + 2; y++)
+      for (int x = x0 - 2; x <= x1 + 2; x++) {
+        uint16_t p = plain[y * 360 + x];
+        bool ok = std::find(grounds.begin(), grounds.end(), p) != grounds.end();
+        // With two seats it sits on the line between them, outline included.
+        if (seats == 2 && p == color::kSeatOutline && y >= 175 && y <= 184) ok = true;
+        TEST_ASSERT_TRUE_MESSAGE(ok, (what + " at " + std::to_string(x) + "," + std::to_string(y)).c_str());
+      }
+  }
+  app.setBattery(BatteryStatus());
+  TEST_ASSERT_TRUE_MESSAGE(rendered(app, now) == unknown, what.c_str());
+  if (seats > 0) TEST_ASSERT_TRUE_MESSAGE(unknown == plain, what.c_str());  // unknown draws nothing
+}
+
+namespace {
+struct BatteryRig : Pair {
+  using Pair::Pair;
+  uint64_t now = 1000;
+  App& app = *apps[1];
+  void setWifi(WifiState w) {
+    both([&](App& a) { a.setWifi(w, now); });
+  }
+  void knob(int steps) {
+    both([&](App& a) { a.onKnob(steps, now); });
+  }
+  void act(GestureType type) { gesture(type, now); }
+  void pair() {
+    setWifi(WifiState::Up);
+    answer(pairJson(), now);
+    now += 5000;
+    answer(approvedJson(), now);
+  }
+  void openGame(const std::vector<int>& lives) {
+    pair();
+    answer("{\"games\":[" + gameJson(42, "v", lives) + "]}", now);
+    act(GestureType::Tap);
+    TEST_ASSERT_TRUE(app.screen() == Screen::Game);
+  }
+  // Start a local game from the current screen, which must have the button for it.
+  void openLocal(int players, int life) {
+    gesture(GestureType::Tap, now, kOfflineButtonY);
+    TEST_ASSERT_TRUE(app.screen() == Screen::OfflineNew);
+    knob(players - app.offlineForm().players);
+    gesture(GestureType::Tap, now, kOfflineFormRowY[1]);
+    for (int i = 0; i < 3000 && app.offlineForm().life != life; i++) knob(app.offlineForm().life < life ? 1 : -1);
+    gesture(GestureType::Tap, now, kOfflineFormRowY[2]);
+    TEST_ASSERT_TRUE(app.screen() == Screen::OfflineGame);
+    TEST_ASSERT_EQUAL(players, app.offlineGame().seats());
+    TEST_ASSERT_EQUAL(life, app.offlineGame().life(0));
+  }
+  // The same with a server game of `online` seats open underneath.
+  void openLocalOver(int online, int players, int life) {
+    openGame(std::vector<int>(online, 40));
+    setWifi(WifiState::Portal);
+    openLocal(players, life);
+    setWifi(WifiState::Up);
+    TEST_ASSERT_TRUE(app.openSync() && app.openSync()->hasGame());
+    TEST_ASSERT_EQUAL(online, (int)app.openSync()->game().players.size());
+  }
+  void clear(const std::string& what) {
+    checkBatteryIsClear(app, *apps[0], now, what);
+    checkBatteryIsClear(*apps[0], *apps[0], now, what + ", no version");
+  }
+  // As it is, offline, and each with a message up.
+  void clearAll(const std::string& what) {
+    WifiState wifi = app.wifi();
+    now += 60000;  // the last message is gone
+    clear(what);
+    both([&](App& a) { a.serverRejected("bad URL", now); });
+    clear(what + " + toast");
+    if (wifi != WifiState::Up) return;
+    setWifi(WifiState::Connecting);
+    clear(what + " + offline + toast");
+    now += 60000;
+    clear(what + " + offline");
+    setWifi(WifiState::Up);
+  }
+};
+}  // namespace
+
+void test_battery_clear_on_every_screen() {
+  BatteryRig r;
+  r.clearAll("connecting");
+  r.both([](App& a) { a.setPortalInfo("TCGLense-Life-ABCD", "abcdefghjk", "192.168.4.1"); });
+  r.setWifi(WifiState::Portal);
+  r.both([](App& a) { a.setPortalClosable(true); });
+  r.clearAll("setup");
+  r.setWifi(WifiState::Up);
+  r.clearAll("pairing, no code");
+  r.answer(pairJson(), r.now);
+  r.clear("pairing");
+  r.now += 5000;
+  r.answer(approvedJson(), r.now);
+  r.clearAll("picker, loading");
+  r.answer("{\"games\":[" + gameJson(42, "v", std::vector<int>(12, 40)) + "," + gameJson(43, "v", {40}) + "]}", r.now);
+  r.knob(1);
+  r.clearAll("picker");
+  r.knob(9);
+  r.clearAll("picker, on Local game");
+  r.knob(-1);
+  r.act(GestureType::Tap);
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::NewGame);
+  for (int i = 0; i < 4; i++, r.act(GestureType::Tap)) r.clearAll("new game");
+  BatteryRig expired;
+  expired.setWifi(WifiState::Up);
+  expired.answer(pairJson(), expired.now);
+  expired.now += 700000;
+  expired.clear("pairing, expired");
+  BatteryRig empty;  // the game screen without counters
+  empty.openGame({});
+  empty.clearAll("game without seats");
+}
+
+void test_battery_clear_in_settings() {
+  for (bool ring : {false, true}) {
+    BatteryRig r(ring);
+    r.pair();
+    r.act(GestureType::LongPress);
+    TEST_ASSERT_TRUE(r.app.screen() == Screen::Settings);
+    TEST_ASSERT_EQUAL(ring ? 4 : 3, r.app.settingsRows());
+    for (int i = 0; i < r.app.settingsRows(); i++, r.knob(1))
+      r.clearAll("settings, " + std::to_string(r.app.settingsRows()) + " rows, on " + std::to_string(i));
+    if (!ring) continue;
+    r.knob(-10);
+    r.knob(1);
+    r.act(GestureType::Tap);
+    for (int steps : {0, -20, 20}) {  // 25 %, off, 100 %
+      r.knob(steps);
+      TEST_ASSERT_TRUE(r.app.editingBrightness());
+      r.clearAll("editing the brightness, " + std::to_string(r.app.ledBrightness()) + "%");
+    }
+  }
+}
+
+void test_battery_clear_in_every_game() {
+  for (int n = 1; n <= 12; n++)
+    for (int life : {7, -120, 9999}) {
+      std::string what = std::to_string(n) + " seats at " + std::to_string(life);
+      BatteryRig r;
+      std::vector<int> lives(n, life);
+      r.openGame(lives);
+      r.clearAll(what);
+      for (int seat = 0; seat < std::min(n, 2); seat++) {  // with two, both halves
+        Gesture g;
+        g.type = GestureType::Tap;
+        g.x = (int)r.app.layout().regions[seat].labelX;
+        g.y = (int)r.app.layout().regions[seat].labelY;
+        r.both([&](App& a) { a.onGesture(g, r.now); });
+        TEST_ASSERT_EQUAL(seat, r.app.selectedSeatIndex());
+        r.knob(-13);
+        r.clearAll(what + ", changes unsent");
+      }
+      std::string over = gameJson(42, "v2", lives, "finished", std::vector<std::string>(n, "loss"));
+      r.answer("{\"changed\":true,\"game\":" + over + "}", r.now, Channel::Poll);
+      TEST_ASSERT_TRUE(r.app.screen() == Screen::Finished);
+      r.clearAll(what + ", finished");
+    }
+}
+
+void test_battery_clear_on_the_local_game_screens() {
+  for (WifiState wifi : {WifiState::Connecting, WifiState::Portal, WifiState::Up}) {
+    BatteryRig r;
+    r.setWifi(wifi);
+    auto at = [&](Screen want, int focus) {
+      TEST_ASSERT_EQUAL_STRING(screenName(want), screenName(r.app.screen()));
+      r.clearAll(std::string(screenName(want)) + ", on " + std::to_string(focus));
+    };
+    r.gesture(GestureType::Tap, r.now, kOfflineButtonY);
+    at(Screen::OfflineNew, 0);
+    r.gesture(GestureType::Tap, r.now, kOfflineFormRowY[1]);
+    at(Screen::OfflineNew, 1);
+    r.gesture(GestureType::Tap, r.now, kOfflineFormRowY[2]);
+    TEST_ASSERT_TRUE(r.app.screen() == Screen::OfflineGame);
+    r.act(GestureType::SwipeRight);
+    r.gesture(GestureType::Tap, r.now, kOfflineButtonY);
+    for (int i = 0; i < App::kOfflineMenuItems; i++, r.knob(1)) at(Screen::OfflineMenu, i);
+    r.gesture(GestureType::Tap, r.now, kOfflineMenuRows[1].y);
+    r.gesture(GestureType::Tap, r.now, kOfflineFormRowY[2]);
+    for (int i = 0; i < 2; i++, r.knob(1)) at(Screen::OfflineReplace, i);
+    r.act(GestureType::SwipeRight);
+    at(Screen::OfflineNew, 2);  // Start has the focus
+  }
+}
+
+// On its own, and over a server game that has another number of seats: the
+// indicator goes by the game on screen.
+void test_battery_clear_in_every_local_game() {
+  for (int n = 1; n <= 12; n++)
+    for (int online : {0, n <= 2 ? 12 : 1, n == 2 ? 1 : 2})
+      for (int life : {7, 9999}) {
+        std::string what = std::to_string(n) + " local seats at " + std::to_string(life) + " over " + std::to_string(online);
+        BatteryRig r;
+        if (online) r.openLocalOver(online, n, life);
+        else r.openLocal(n, life);
+        TEST_ASSERT_EQUAL_MESSAGE(online == 0, r.app.openSync() == nullptr, what.c_str());
+        r.clearAll(what);
+        for (int seat = 0; seat < std::min(n, 2); seat++) {
+          Layout l = layoutFor(n);
+          Gesture g;
+          g.type = GestureType::Tap;
+          g.x = (int)l.regions[seat].labelX;
+          g.y = (int)l.regions[seat].labelY;
+          r.both([&](App& a) { a.onGesture(g, r.now); });
+          TEST_ASSERT_EQUAL(seat, r.app.offlineGame().selected());
+          r.knob(-127);
+          TEST_ASSERT_EQUAL(-127, r.app.offlineGame().delta(seat));
+          r.clearAll(what + ", turned");
+        }
+      }
+}
+
+void test_battery_look() {
+  BatteryRig r;
+  auto count = [&](const BatteryStatus& b, uint16_t col) {
+    r.app.setBattery(b);
+    std::vector<uint16_t> buf = rendered(r.app, r.now);
+    int n = 0;
+    for (int y = 329; y <= 342; y++) n += (int)std::count(&buf[y * 360 + 125], &buf[y * 360 + 235], col);
+    return n;
+  };
+  // The fill follows the level...
+  int last = 0;
+  for (int p = 25; p <= 100; p += 25) {
+    int n = count(onBattery(p), color::kOk);
+    TEST_ASSERT_TRUE(n > last);
+    last = n;
+  }
+  // ...its colour the thresholds...
+  TEST_ASSERT_EQUAL(0, count(onBattery(25), color::kWarn));
+  TEST_ASSERT_TRUE(count(onBattery(20), color::kWarn) > 50);
+  TEST_ASSERT_TRUE(count(onBattery(15), color::kWarn) > 50);
+  TEST_ASSERT_TRUE(count(onBattery(10), color::kBad) > 50);
+  TEST_ASSERT_TRUE(count(onBattery(0), color::kBad) > 50);
+  // ...and external power looks like none of them.
+  TEST_ASSERT_TRUE(count(onUsb(), color::kAccent) > 100);
+  for (uint16_t c : {color::kOk, color::kWarn, color::kBad, color::kSeatName}) TEST_ASSERT_EQUAL(0, count(onUsb(), c));
+  // Readable on both grounds it is drawn on.
+  for (uint16_t ground : {color::kBg, color::kCenter})
+    for (uint16_t c : {color::kSeatName, color::kWarn, color::kBad, color::kAccent})
+      TEST_ASSERT_TRUE(contrast(c, ground) >= 3.9);
+}
+
+// The indicator and `version` (if any) centred on row `cy`: both texts pixel for
+// pixel, how far it is filled (px; -1 = the USB bolt), and nothing but `ground`
+// for 2 px around the row.
+static void checkBatteryDrawn(App& app, uint64_t now, int cy, uint16_t ground, const std::string& version,
+                              const BatteryStatus& b, const std::string& label, uint16_t col, int fill) {
+  app.setBattery(b);
+  std::vector<uint16_t> buf = rendered(app, now), ref(360 * 360, ground);
+  int w = 26 + textWidth(label.size(), 1);  // body 20, nub 2, gap 4
+  int row = version.empty() ? w : w + 8 + textWidth(version.size(), 1), x0 = 180 - row / 2;
+  Canvas c(360, 360, ref.data());
+  c.drawText(x0 + 26, cy, label, 1, col, Align::Left);
+  c.drawText(x0 + w + 8, cy, version, 1, color::kDim, Align::Left);
+  std::string what = label + " " + version + " at y=" + std::to_string(cy);
+  int filled = 0, bolt = 0;
+  for (int y = cy - 7; y < cy + 7; y++)
+    for (int x = x0 - 2; x < x0 + row + 2; x++) {
+      uint16_t p = buf[y * 360 + x];
+      bool outside = y < cy - 5 || y >= cy + 5 || x < x0 || x >= x0 + 22;  // of the battery itself
+      if (outside) TEST_ASSERT_EQUAL_HEX16_MESSAGE(ref[y * 360 + x], p, what.c_str());
+      if (x <= x0 || x >= x0 + 19 || y <= cy - 5 || y >= cy + 4) continue;  // inside its outline:
+      if (y == cy && p != ground) filled++;
+      if (p == ground) bolt++;
+    }
+  if (fill >= 0) TEST_ASSERT_EQUAL_MESSAGE(fill, filled, what.c_str());
+  else TEST_ASSERT_TRUE_MESSAGE(bolt >= 12 && bolt <= 40, what.c_str());  // dark on a solid body
+}
+
+void test_battery_label_fill_and_ground() {
+  auto look = [](App& app, uint64_t now, int cy, uint16_t ground, const std::string& version) {
+    checkBatteryDrawn(app, now, cy, ground, version, onBattery(0), "0%", color::kBad, 0);
+    checkBatteryDrawn(app, now, cy, ground, version, onBattery(50), "50%", color::kSeatName, 8);
+    checkBatteryDrawn(app, now, cy, ground, version, onBattery(75), "75%", color::kSeatName, 12);
+    checkBatteryDrawn(app, now, cy, ground, version, onBattery(100), "100%", color::kSeatName, 16);
+    checkBatteryDrawn(app, now, cy, ground, version, onUsb(), "USB", color::kAccent, -1);
+  };
+  BatteryRig other;
+  look(other.app, other.now, 336, color::kBg, "v0.2.1");
+  look(*other.apps[0], other.now, 336, color::kBg, "");
+  const int kGameY[3] = {290, 180, 131};  // 1 and 2 seats: a pill of its own; 3: the centre disc
+  for (int n = 1; n <= 3; n++) {
+    BatteryRig r;
+    r.openGame(std::vector<int>(n, 40));
+    look(r.app, r.now, kGameY[n - 1], color::kCenter, "");
+    BatteryRig local, over;
+    local.openLocal(n, 40);
+    look(local.app, local.now, kGameY[n - 1], color::kCenter, "");
+    over.openLocalOver(n % 3 + 1, n, 40);
+    look(over.app, over.now, kGameY[n - 1], color::kCenter, "");
+  }
+  BatteryRig form;
+  form.gesture(GestureType::Tap, form.now, kOfflineButtonY);
+  look(form.app, form.now, 336, color::kBg, "v0.2.1");
+}
+
+void test_battery_beside_a_long_version() {
+  auto check = [](const std::string& firmware, const BatteryStatus& b, const std::string& label, uint16_t col,
+                  int fill, const std::string& shown) {
+    FakeStorage st;
+    FakeRng rng;
+    AppConfig cfg;
+    cfg.firmware = "";
+    App bare(cfg, st, rng);
+    cfg.firmware = firmware;
+    App app(cfg, st, rng);
+    checkBatteryDrawn(app, 0, 336, color::kBg, shown, b, label, col, fill);
+    checkBatteryIsClear(app, bare, 0, firmware);
+  };
+  check("10.20.30", onBattery(100), "100%", color::kSeatName, 16, "v10.20.30");  // whole
+  // Cut, and the battery is not.
+  check(std::string(60, 'W'), onBattery(100), "100%", color::kSeatName, 16, "vWWWWWWW..");
+  check(std::string(60, 'W'), onUsb(), "USB", color::kAccent, -1, "vWWWWWWWW..");
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_layout_regions_inside_circle);
@@ -815,5 +1186,13 @@ int main(int, char**) {
   RUN_TEST(test_version_on_the_local_game_screens);
   RUN_TEST(test_local_hints_and_messages_are_apart);
   RUN_TEST(test_version_on_finished_and_long);
+  RUN_TEST(test_battery_clear_on_every_screen);
+  RUN_TEST(test_battery_clear_in_settings);
+  RUN_TEST(test_battery_clear_in_every_game);
+  RUN_TEST(test_battery_clear_on_the_local_game_screens);
+  RUN_TEST(test_battery_clear_in_every_local_game);
+  RUN_TEST(test_battery_look);
+  RUN_TEST(test_battery_label_fill_and_ground);
+  RUN_TEST(test_battery_beside_a_long_version);
   return UNITY_END();
 }

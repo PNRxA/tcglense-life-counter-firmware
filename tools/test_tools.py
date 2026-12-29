@@ -326,6 +326,15 @@ class EndToEnd(unittest.TestCase):
         s.cmd(f"render {out}")
         with open(out, "rb") as f:
             self.assertEqual(f.read(8), b"\x89PNG\r\n\x1a\n")
+            plain = f.read()
+        s.cmd("battery 3840")
+        s.cmd(f"render {out}")
+        with open(out, "rb") as f:
+            self.assertNotEqual(f.read()[8:], plain)
+        s.cmd("battery off")
+        s.cmd(f"render {out}")
+        with open(out, "rb") as f:
+            self.assertEqual(f.read()[8:], plain)
         lines = s.cmd("ascii")
         self.assertGreater(len([l for l in lines if "@" in l]), 5)
         d = os.path.join(self._td.name, "layouts")

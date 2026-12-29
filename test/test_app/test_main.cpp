@@ -26,6 +26,7 @@ struct Rig {
   FakeStorage storage;
   FakeRng rng;
   std::vector<std::string> logs;
+  int clearsAtUnauthorized = -1;  // storage.clears when UNAUTHORIZED was logged
   App app;
   uint64_t now = 1000;
   static AppConfig config(bool ring) {
@@ -34,7 +35,10 @@ struct Rig {
     return c;
   }
   Rig(bool paired = true, bool ring = false, int led = kLedBrightnessDefault)
-      : app(config(ring), storage, rng, [this](const std::string& s) { logs.push_back(s); }) {
+      : app(config(ring), storage, rng, [this](const std::string& s) {
+          logs.push_back(s);
+          if (s.compare(0, 12, "UNAUTHORIZED") == 0) clearsAtUnauthorized = storage.clears;
+        }) {
     StoredSettings s;
     s.server = kServer;
     s.ledBrightness = led;
@@ -404,6 +408,7 @@ void test_401_anywhere_wipes_and_repairs() {
     TEST_ASSERT_EQUAL(0, (int)r.app.unsentChanges());
     TEST_ASSERT_TRUE(r.app.screen() == Screen::Pairing);
     TEST_ASSERT_TRUE(r.logged("UNAUTHORIZED"));
+    TEST_ASSERT_EQUAL(1, r.clearsAtUnauthorized);  // already cleared when the line appears
     r.tick(1);
     r.expect(Channel::Main, "POST", "/pair");
   }
@@ -771,6 +776,25 @@ void test_revision_moves_only_when_a_detent_does_something() {
   TEST_ASSERT_FALSE(moved(1));
 }
 
+void test_battery_bumps_revision_only_when_visible() {
+  Rig r;
+  auto moved = [&](PowerSource source, int percent) {
+    BatteryStatus s;
+    s.source = source;
+    s.percent = percent;
+    uint32_t before = r.app.revision();
+    r.app.setBattery(s);
+    return r.app.revision() != before;
+  };
+  TEST_ASSERT_FALSE(moved(PowerSource::Unknown, 0));  // as it starts
+  TEST_ASSERT_TRUE(moved(PowerSource::Battery, 80));
+  TEST_ASSERT_FALSE(moved(PowerSource::Battery, 80));
+  TEST_ASSERT_TRUE(moved(PowerSource::Battery, 75));
+  TEST_ASSERT_TRUE(moved(PowerSource::External, 0));
+  TEST_ASSERT_FALSE(moved(PowerSource::External, 40));  // no level is shown
+  TEST_ASSERT_TRUE(moved(PowerSource::Unknown, 0));
+}
+
 void test_new_game_form_and_start_not_resent() {
   Rig r;
   r.expect(Channel::Main, "GET", "/games?limit=12");
@@ -975,6 +999,7 @@ int main(int, char**) {
   RUN_TEST(test_poll_during_write_backoff);
   RUN_TEST(test_offline_buffers_and_replays);
   RUN_TEST(test_revision_moves_only_when_a_detent_does_something);
+  RUN_TEST(test_battery_bumps_revision_only_when_visible);
   RUN_TEST(test_new_game_form_and_start_not_resent);
   RUN_TEST(test_start_429_is_retried);
   RUN_TEST(test_back_keeps_draining_and_settings);
