@@ -730,7 +730,7 @@ void test_brightness_and_game_are_kept_side_by_side() {
   a.on(Screen::Settings);
   a.knob(4);
   a.tap();
-  a.knob(-3);
+  a.knob(-1);
   TEST_ASSERT_TRUE(a.app.editing(SettingsRow::LedBrightness));
   // The hotspot opens, and the game is resumed before the edit was finished.
   a.app.setWifi(WifiState::Portal, a.now);

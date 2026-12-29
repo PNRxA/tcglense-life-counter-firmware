@@ -93,8 +93,8 @@ to be sent or the server is being retried (`RETRYING`), red = no
 Wi-Fi (`NO WI-FI`, plus an "N unsent" badge on the game screen), grey = a local
 game's screens, where the connection doesn't matter.
 
-**Screen.** The backlight runs at the brightness set in Settings, 80 % unless
-changed; the screen itself previews it as you turn. It dims after 30 seconds
+**Screen.** The backlight runs at the brightness set in Settings, 25 % unless
+changed; the screen itself previews it as you turn. It dims after 15 seconds
 without input and turns off after 10 minutes, or what *Dim after* and *Screen
 off* say, but not while a setting is being changed. If *Screen off* isn't
 the longer one it turns off without dimming first. *Never* costs battery: with
@@ -113,7 +113,7 @@ reading nothing is drawn, and neither is it on the Waveshare board (see
 **Feel and light.** Each detent that changes something clicks, a tap ticks
 lightly, going back double-clicks and a finished game buzzes. Vibration
 follows the backlight. On the game screen the LED ring stays lit in the
-selected seat's colour at the brightness set in Settings, 25 % unless
+selected seat's colour at the brightness set in Settings, 15 % unless
 changed; blinks and warnings use the same brightness.
 While the backlight is dimmed all of it runs at a quarter of that (but no lower
 than the 5 % setting, unless it is off), and it goes dark when the backlight turns
@@ -137,8 +137,8 @@ is open or before the counter has been online. Build with `-DTCGD_HAPTICS=0` or
 
 100 % is a deliberate limit, not all the LEDs can do: each LED gets one colour
 channel's worth of power, so a pure colour runs at full duty and a mixed one
-shares it. For 13 LEDs that is at most ~273 mA by calculation (~78 mA at the
-default 25 %); all channels fully on would be about three times the 273. The
+shares it. For 13 LEDs that is at most ~273 mA by calculation (~52 mA at the
+default 15 %); all channels fully on would be about three times the 273. The
 ring runs off the battery rail, whose capacity isn't documented. A lower brightness makes the battery last longer.
 
 ### Behaviour worth knowing
@@ -444,8 +444,8 @@ Waveshare is the JC3636K**5**18, **not** the K718: don't mix the pin maps.
 - the CA bundle with ESP-IDF 5.5's `esp_crt_bundle` (same format as 4.4 by
   every source read, but never handshaken on the device);
 - LED ring: colour order, count, 3.3 V data against a battery-rail supply (stray
-  flashes), and the current (by calculation at most ~78 mA at the default
-  25 % brightness and ~273 mA at 100 %), including whether the battery rail holds up,
+  flashes), and the current (by calculation at most ~52 mA at the default
+  15 % brightness and ~273 mA at 100 %), including whether the battery rail holds up,
   also next to the setup hotspot in a local game;
 - vibration: strength and crispness (the motor's rated voltage and resonant
   frequency are not documented);
@@ -560,7 +560,7 @@ Exactly what ran, on 2026-12-29 (Linux host, PlatformIO 6.2.0; the live API run 
 | What | How | Result |
 |---|---|---|
 | Host unit tests | `pio test -e native` — 9 Unity suites over `lib/tcgd_core`: protocol + URLs + backoff, the per-seat sync engine, the App state machine (every status the contract names, both channels, no Wi-Fi, pairing, settings from the setup screen), the local game (every way in, saving, menu and replace-warning taps, Wi-Fi and pairing changes under it), layout/hit-test for 1..12 seats + knob + gestures + renderer + seat colours, vibration + LED ring logic (including the flash-rate limit, a local game's ring and what stays dark before the first Wi-Fi), backlight levels, dimming and screen off, the screen and LED settings (also next to a saved local game) and their layout, battery level + where its indicator is drawn (also over a local game), the version on every screen but the counters, when the setup hotspot opens and closes and which requests it answers, when the processor, modem and radio save power | **172/172 pass** |
-| Firmware compiles | `pio run -e jc3636k718c -e ws-knob-18` on `platformio/espressif32@8.0.0` (arduino-esp32 3.3.12), GFX Library for Arduino 1.7.0, WiFiManager 2.0.17, ArduinoJson 7.2.1 | **both build**, no warnings in this repo's code. `jc3636k718c`: RAM 52,976 B (16.2 % of 320 KB), flash 1,505,366 B (23.0 % of the 6.25 MB app slot); `ws-knob-18`: RAM 52,632 B, flash 1,493,046 B. `-t merged` writes a 1.60 MB full image |
+| Firmware compiles | `pio run -e jc3636k718c -e ws-knob-18` on `platformio/espressif32@8.0.0` (arduino-esp32 3.3.12), GFX Library for Arduino 1.7.0, WiFiManager 2.0.17, ArduinoJson 7.2.1 | **both build**, no warnings in this repo's code. `jc3636k718c`: RAM 52,976 B (16.2 % of 320 KB), flash 1,505,374 B (23.0 % of the 6.25 MB app slot); `ws-knob-18`: RAM 52,632 B, flash 1,493,038 B. `-t merged` writes a 1.60 MB full image |
 | Simulator vs mock server | `python3 -m unittest tools/test_tools.py` — 18 scenarios: pairing (incl. rate-limited and expired codes), start + coalesced write, long poll of an app-side change, a lost response retried byte for byte and answered `duplicate`, 503 backoff, finish (both the poll-first and the `409` path), delete, revoke → re-pair, token reuse + picking a listed game, screen and LED settings kept across unpairing and a restart, replay after a Wi-Fi drop composing with an app-side change, a local game before any Wi-Fi and across restarts, settings before any Wi-Fi, brightness and a local game kept together, rendering | **18/18 pass** |
 | Simulator vs the real TCGLense API | `tools/live_e2e.py` against the API built from `PNRxA/tcglense` branch `feat/life-counter-device` at commit `86c2eed` (SQLite, `SEED_DUMMY_DATA=true`, `LIFE_DEVICES_ENABLED=true`, port 18080), signed in as the seeded account | **13/13 steps pass**: pair (code + QR URL, preview, approve, token), the app shows the device online, start a 4-seat Commander game, a −3 turn lands as one `adjust` event, a lost answer is resent with the same `change_id` and answered `duplicate: true` (applied once), an app-side change reaches the device through the long poll in ~0.04 s, device and app deltas compose after a spell without Wi-Fi, a finish seen by the poll drops the buffered change, a write meeting a finished game gets `409 game_finished` → dropped → re-read → results, rematch, delete → back to the list, a game started in the app is listed and opened, unpair → `401` → token wiped → new code |
 | Flash script | `python3 -m unittest tools/test_flash.py` — `scripts/flash.sh --dry-run` paths, checksums, port detection, image-kind checks, constants vs the real build's `flash_args.json` | **14/14 pass** (never run against a device) |
@@ -664,7 +664,7 @@ Do these in order with `pio device monitor` open (USB CDC, 115200).
 20. **Saving power.** The log says `CPU 80 MHz` 3 s after the last input and
     `Wi-Fi modem sleep: long` after 30 s; a touch or detent brings back
     `CPU 240 MHz` and `short`. Then:
-    - Spin the knob fast after a pause of 5–20 s: every detent still counts.
+    - Spin the knob fast after a pause of 5–10 s: every detent still counts.
       (Once the screen has dimmed, the first one only wakes it.)
     - Let the backlight go off and wake it, several times, also right after it
       went off: the current screen comes up without noise, a white flash or an old

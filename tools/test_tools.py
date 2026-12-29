@@ -168,7 +168,7 @@ class EndToEnd(unittest.TestCase):
 
     def test_led_brightness_survives_restart_and_unpairing(self):
         m, s, gid = self.paired_in_game()
-        for c in ("back", "expect-screen picker", "long", "expect-screen settings", "knob 4", "tap 180 180", "knob -4"):
+        for c in ("back", "expect-screen picker", "long", "expect-screen settings", "knob 4", "tap 180 180", "knob -2"):
             s.cmd(c)
         self.assertNotIn("led_brightness", open(self.state_file).read())  # only when done
         s.cmd("tap 180 180")
@@ -206,7 +206,7 @@ class EndToEnd(unittest.TestCase):
         self.addCleanup(s2.close)
         s2.cmd("state")
         st = fields(s2.next_line("STATE", 5))
-        self.assertEqual((st["brightness"], st["dim_after"], st["screen_off"], st["led"]), ("10", "0", "1800", "25"))
+        self.assertEqual((st["brightness"], st["dim_after"], st["screen_off"], st["led"]), ("10", "0", "1800", "15"))
 
     def test_led_brightness_and_offline_game_survive_together(self):
         def kept():
@@ -220,7 +220,7 @@ class EndToEnd(unittest.TestCase):
         s.cmd("back")
         s.next_line("OFFLINE_SAVED lives=20,15", 5)
         for c in ("expect-screen picker", "long", "expect-screen settings", "knob -9", "knob 4", "tap 180 180",
-                  "knob 3", "tap 180 180"):
+                  "knob 5", "tap 180 180"):
             s.cmd(c)
         s.next_line("LED brightness=40", 5)
         self.assertEqual(kept()["offline_game"], "1;20;1;20,15")
@@ -346,16 +346,16 @@ class EndToEnd(unittest.TestCase):
     def test_settings_before_any_wifi(self):
         s = simdriver.Sim("http://127.0.0.1:1", self.state_file, args=("--wifi", "portal"))
         self.addCleanup(s.close)
-        for c in ("expect-screen wifi-setup", "long", "expect-screen settings", "knob 1", "tap 180 180", "knob -4",
+        for c in ("expect-screen wifi-setup", "long", "expect-screen settings", "knob 1", "tap 180 180", "knob -2",
                   "tap 180 180"):
             s.cmd(c)
-        s.next_line("SCREEN brightness=60", 5)
+        s.next_line("SCREEN brightness=15", 5)
         for c in ("back", "expect-screen wifi-setup", "long", "wifi up", "expect-screen settings", "back",
                   "expect-screen pairing"):
             s.cmd(c)
         s.close()
         with open(self.state_file) as f:
-            self.assertEqual(json.load(f), {"screen_brightness": 60})
+            self.assertEqual(json.load(f), {"screen_brightness": 15})
 
     def test_render_and_layouts(self):
         m, s, gid = self.paired_in_game(players=12)

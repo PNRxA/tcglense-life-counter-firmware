@@ -106,7 +106,7 @@ void test_led_color_limits() {
   TEST_ASSERT_EQUAL(0, sum(ledColor(0, kLedFull)));
   TEST_ASSERT_EQUAL(0, ledLevel(0));
   TEST_ASSERT_EQUAL(12, ledLevel(5));
-  TEST_ASSERT_EQUAL(63, ledLevel(kLedBrightnessDefault));
+  TEST_ASSERT_EQUAL(38, ledLevel(kLedBrightnessDefault));
   TEST_ASSERT_EQUAL(255, ledLevel(100));
   TEST_ASSERT_EQUAL(0, ledLevel(-5));
   TEST_ASSERT_EQUAL(255, ledLevel(900));
@@ -114,12 +114,12 @@ void test_led_color_limits() {
   TEST_ASSERT_TRUE(ledColor(rgb565(255, 0, 0), kLedFull) == (LedColor{255, 0, 0}));
   // The documented worst case for the Guition board's 13 LEDs.
   TEST_ASSERT_EQUAL(273, ringMilliamps(13, kLedFull));
-  TEST_ASSERT_EQUAL(78, ringMilliamps(13, ledLevel(kLedBrightnessDefault)));
+  TEST_ASSERT_EQUAL(52, ringMilliamps(13, ledLevel(kLedBrightnessDefault)));
 }
 
 void test_led_seat_colors_distinct() {
   // At full scale, by default and at the lowest setting no two seats look the same.
-  for (int percent : {5, 25, 100}) {
+  for (int percent : {5, kLedBrightnessDefault, 100}) {
     int level = ledLevel(percent), least = 1000;
     for (int a = 0; a < kMaxSeats; a++)
       for (int b = 0; b < a; b++) {
@@ -190,7 +190,7 @@ void test_ring_steady() {
 
 void test_ring_dims_with_the_screen() {
   // {setting, level on, level dimmed}
-  const int levels[][3] = {{0, 0, 0}, {5, 12, 12}, {10, 25, 12}, {25, 63, 15}, {50, 127, 31}, {100, 255, 63}};
+  const int levels[][3] = {{0, 0, 0}, {5, 12, 12}, {10, 25, 12}, {15, 38, 12}, {25, 63, 15}, {50, 127, 31}, {100, 255, 63}};
   Ring r;
   uint64_t t = 0;
   for (auto& l : levels) {
@@ -433,6 +433,7 @@ void test_ring_input_offline_game() {
   tap.type = GestureType::SwipeRight;
   app.onGesture(tap, t);
   TEST_ASSERT_TRUE(app.screen() == Screen::WifiSetup);
+  TEST_ASSERT_FALSE(ringInput(app, kOn, t).allowed);  // silent too
   all(t, kOn, kOff);
 }
 
@@ -578,7 +579,7 @@ void test_ring_input_brightness_edit() {
 
 void test_backlight_level() {
   TEST_ASSERT_EQUAL(1023, backlightLevel(kOn, 100, 1023, 120));
-  TEST_ASSERT_EQUAL(818, backlightLevel(kOn, kScreenBrightnessDefault, 1023, 120));
+  TEST_ASSERT_EQUAL(255, backlightLevel(kOn, kScreenBrightnessDefault, 1023, 120));
   TEST_ASSERT_EQUAL(120, backlightLevel(ScreenPower::Dim, kScreenBrightnessDefault, 1023, 120));
   int last = 0;
   for (int p = kScreenBrightnessMin; p <= 100; p += kBrightnessStep) {

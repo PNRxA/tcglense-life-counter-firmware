@@ -928,6 +928,13 @@ void test_settings_from_the_setup_screen() {
       r.app.setWifi(WifiState::Up, r.now);
       r.on(Screen::Pairing, m);
     }
+  {  // Opened again: from the top, not on "Forget pairing".
+    Fresh r;
+    r.open();
+    r.app.onKnob(5, r.now);
+    r.gesture(GestureType::LongPress);
+    r.open();
+  }
   // An edit is saved however it ends; the hotspot closing doesn't end it.
   for (int how = 0; how < 4; how++) {
     std::string m = "way " + std::to_string(how);
@@ -947,7 +954,7 @@ void test_settings_from_the_setup_screen() {
     r.tick(10);
     TEST_ASSERT_FALSE_MESSAGE(r.app.editing(), m.c_str());
     TEST_ASSERT_EQUAL_MESSAGE(1, r.storage.ledSaves, m.c_str());
-    TEST_ASSERT_EQUAL_MESSAGE(40, r.storage.led, m.c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(30, r.storage.led, m.c_str());
     r.on(how == 3 ? Screen::WifiSetup : Screen::Settings, m);
   }
   // A hotspot that opens later, by itself, shows as over any other settings.
@@ -1009,14 +1016,14 @@ void test_led_brightness_setting() {
   TEST_ASSERT_TRUE(r.app.settingsRow(r.app.settingsFocus()) == SettingsRow::LedBrightness);
   r.app.onKnob(-1, r.now);
   r.app.onKnob(1, r.now);
-  TEST_ASSERT_EQUAL(25, r.app.ledBrightness());  // turning only moves the focus
+  TEST_ASSERT_EQUAL(15, r.app.ledBrightness());  // turning only moves the focus
   r.tap(180, 180);
   TEST_ASSERT_TRUE(r.app.editing(SettingsRow::LedBrightness));
   // A detent that changes something moves the revision (the haptic click).
   uint32_t rev = r.app.revision();
   r.app.onKnob(1, r.now);
   TEST_ASSERT_TRUE(r.app.revision() != rev);
-  TEST_ASSERT_EQUAL(30, r.app.ledBrightness());
+  TEST_ASSERT_EQUAL(20, r.app.ledBrightness());
   r.app.onKnob(50, r.now);
   TEST_ASSERT_EQUAL(100, r.app.ledBrightness());
   rev = r.app.revision();
@@ -1063,9 +1070,9 @@ void test_settings_saved_however_it_ends() {
     r.gesture(GestureType::LongPress);
     r.app.onKnob((int)row, r.now);
     r.tap(180, 180);
-    r.app.onKnob(-1, r.now);
+    r.app.onKnob(1, r.now);
     if (how == 3) r.tick(20000);
-    r.app.onKnob(-1, r.now);  // each detent restarts the timeout
+    r.app.onKnob(1, r.now);  // each detent restarts the timeout
     if (how == 0) {
       r.app.setWifi(WifiState::Portal, r.now);
       TEST_ASSERT_TRUE(r.app.screen() == Screen::WifiSetup);
@@ -1083,10 +1090,10 @@ void test_settings_saved_however_it_ends() {
     // Once, and none of the others.
     int saves = r.storage.screenSaves + r.storage.dimSaves + r.storage.offSaves + r.storage.ledSaves;
     TEST_ASSERT_EQUAL_MESSAGE(1, saves, m.c_str());
-    TEST_ASSERT_EQUAL_MESSAGE(row == SettingsRow::ScreenBrightness ? 70 : -1, r.storage.screen, m.c_str());
-    TEST_ASSERT_EQUAL_MESSAGE(row == SettingsRow::DimAfter ? 15 : -1, r.storage.dim, m.c_str());
-    TEST_ASSERT_EQUAL_MESSAGE(row == SettingsRow::ScreenOff ? 120 : -1, r.storage.off, m.c_str());
-    TEST_ASSERT_EQUAL_MESSAGE(row == SettingsRow::LedBrightness ? 15 : -1, r.storage.led, m.c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(row == SettingsRow::ScreenBrightness ? 35 : -1, r.storage.screen, m.c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(row == SettingsRow::DimAfter ? 60 : -1, r.storage.dim, m.c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(row == SettingsRow::ScreenOff ? 0 : -1, r.storage.off, m.c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(row == SettingsRow::LedBrightness ? 25 : -1, r.storage.led, m.c_str());
   }
 }
 
@@ -1096,12 +1103,12 @@ void test_screen_brightness_setting() {
     r.gesture(GestureType::LongPress);
     r.app.onKnob(1, r.now);
     TEST_ASSERT_TRUE(r.app.settingsRow(r.app.settingsFocus()) == SettingsRow::ScreenBrightness);
-    TEST_ASSERT_EQUAL(80, r.app.screenBrightness());
+    TEST_ASSERT_EQUAL(25, r.app.screenBrightness());
     r.tap(180, 180);
     TEST_ASSERT_TRUE(r.app.editing(SettingsRow::ScreenBrightness));
     TEST_ASSERT_FALSE(r.app.editing(SettingsRow::LedBrightness));
     r.app.onKnob(1, r.now);
-    TEST_ASSERT_EQUAL(85, r.app.screenBrightness());  // live: the panel is the preview
+    TEST_ASSERT_EQUAL(30, r.app.screenBrightness());  // live: the panel is the preview
     r.app.onKnob(50, r.now);
     TEST_ASSERT_EQUAL(100, r.app.screenBrightness());
     r.app.onKnob(-50, r.now);
@@ -1125,7 +1132,7 @@ void test_screen_brightness_setting() {
     TEST_ASSERT_TRUE(r.app.screen() == Screen::Settings);
     TEST_ASSERT_EQUAL(1, r.storage.screenSaves);
     // The LEDs are left alone, and unpairing keeps the brightness.
-    TEST_ASSERT_EQUAL(25, r.app.ledBrightness());
+    TEST_ASSERT_EQUAL(15, r.app.ledBrightness());
     TEST_ASSERT_EQUAL(0, r.storage.ledSaves);
     r.app.onKnob(ring ? 4 : 3, r.now);
     r.tap(180, 180);
@@ -1135,8 +1142,8 @@ void test_screen_brightness_setting() {
 }
 
 void test_screen_brightness_loaded() {
-  const int cases[][2] = {{100, 100}, {10, 10}, {0, 10}, {-7, 10}, {2000, 100}, {12, 10}, {13, 15}, {99, 100}};
-  TEST_ASSERT_EQUAL(80, StoredSettings().screenBrightness);  // nothing stored
+  const int cases[][2] = {{100, 100}, {80, 80}, {10, 10}, {0, 10}, {-7, 10}, {2000, 100}, {12, 10}, {13, 15}, {99, 100}};
+  TEST_ASSERT_EQUAL(25, StoredSettings().screenBrightness);  // nothing stored
   for (auto& c : cases)
     TEST_ASSERT_EQUAL(c[1], Rig(true, false, kLedBrightnessDefault, c[0]).app.screenBrightness());
 }
@@ -1158,6 +1165,7 @@ void test_screen_delay_settings() {
         TEST_ASSERT_EQUAL(changed, r.app.revision() != rev);
       };
       const int* choices = dim ? kDimAfterChoices : kScreenOffChoices;
+      turn(9, 0);
       turn(-9, choices[0]);
       turn(-1, choices[0], false);  // the limits: no click
       for (int i = 1; i < 6; i++) turn(1, choices[i]);
@@ -1172,27 +1180,27 @@ void test_screen_delay_settings() {
       r.app.onKnob((int)SettingsRow::Forget - (ring ? 0 : 1) - (int)row, r.now);
       r.tap(180, 180);
       TEST_ASSERT_FALSE(r.app.paired());
-      TEST_ASSERT_EQUAL(dim ? 0 : 30, r.app.dimAfter());  // the other one is left alone
+      TEST_ASSERT_EQUAL(dim ? 0 : 15, r.app.dimAfter());  // the other one is left alone
       TEST_ASSERT_EQUAL(dim ? 600 : 0, r.app.screenOff());
       TEST_ASSERT_EQUAL(0, r.storage.screenSaves + r.storage.ledSaves);
     }
 }
 
 void test_screen_delays_loaded() {
-  TEST_ASSERT_EQUAL(30, StoredSettings().dimAfter);  // nothing stored
+  TEST_ASSERT_EQUAL(15, StoredSettings().dimAfter);  // nothing stored
   TEST_ASSERT_EQUAL(600, StoredSettings().screenOff);
   for (int s : kDimAfterChoices) TEST_ASSERT_EQUAL(s, Rig(true, false, 25, 80, s).app.dimAfter());
   for (int s : kScreenOffChoices) TEST_ASSERT_EQUAL(s, Rig(true, false, 25, 80, 30, s).app.screenOff());
   for (int s : {-1, 1, 29, 100, 301, 2000000000}) {
     Rig r(true, false, 25, 80, s, s);
-    TEST_ASSERT_EQUAL(30, r.app.dimAfter());
+    TEST_ASSERT_EQUAL(15, r.app.dimAfter());
     TEST_ASSERT_EQUAL(600, r.app.screenOff());
   }
 }
 
 void test_led_brightness_loaded_and_hidden() {
-  const int cases[][2] = {{100, 100}, {0, 0}, {30, 30}, {-7, 0}, {2000, 100}, {47, 45}, {48, 50}, {5, 5}, {99, 100}};
-  TEST_ASSERT_EQUAL(25, StoredSettings().ledBrightness);  // nothing stored
+  const int cases[][2] = {{100, 100}, {0, 0}, {25, 25}, {30, 30}, {-7, 0}, {2000, 100}, {47, 45}, {48, 50}, {5, 5}, {99, 100}};
+  TEST_ASSERT_EQUAL(15, StoredSettings().ledBrightness);  // nothing stored
   for (auto& c : cases) TEST_ASSERT_EQUAL(c[1], Rig(true, true, c[0]).app.ledBrightness());
   // No ring: no row.
   Rig r(true, false);
