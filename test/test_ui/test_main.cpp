@@ -105,6 +105,8 @@ void test_layout_every_seat_hittable_and_labels_fit() {
 void test_form_rows() {
   for (int i = 0; i < 4; i++) TEST_ASSERT_EQUAL(i, formRowAt(kFormRowY[i]));
   TEST_ASSERT_EQUAL(-1, formRowAt(20));
+  for (int i = 0; i < 3; i++) TEST_ASSERT_EQUAL(i, offlineFormRowAt(kOfflineFormRowY[i]));
+  TEST_ASSERT_EQUAL(-1, offlineFormRowAt(20));
 }
 
 // ---- knob ---------------------------------------------------------------------------
@@ -347,6 +349,13 @@ void test_render_game_highlights_selected() {
   }
 }
 
+static int countIn(int x0, int y0, int x1, int y1, uint16_t color) {
+  int n = 0;
+  for (int y = y0; y <= y1; y++)
+    for (int x = x0; x <= x1; x++) n += g_buf[(size_t)y * 360 + x] == color;
+  return n;
+}
+
 void test_render_every_screen() {
   FakeStorage st;
   FakeRng rng;
@@ -394,7 +403,10 @@ void test_render_every_screen() {
   renderApp(app, 5000, c);
   app.setWifi(WifiState::Connecting, 5000);
   app.tick(6000);
-  renderApp(app, 6000, c);  // offline badge + unsent count
+  renderApp(app, 6000, c);  // "NO WI-FI" + unsent count
+  // The status word stays within the local game label's space, clear of the seats.
+  TEST_ASSERT_EQUAL_HEX16(color::kBad, c.at(180 - kOfflineLabelW / 2 + 4, kOfflineLabelY));
+  TEST_ASSERT_EQUAL(0, countIn(130, kOfflineLabelY + kOfflineLabelH / 2 + 1, 230, 50, color::kBad));
   Gesture back;
   back.type = GestureType::LongPress;
   app.onGesture(back, 6000);
@@ -407,6 +419,127 @@ void test_render_every_screen() {
   TEST_ASSERT_TRUE(app.screen() == Screen::Settings);
   renderApp(app, 6000, c);
   TEST_ASSERT_TRUE(inked() > 1000);
+}
+
+// The button is drawn where offlineButtonAt() takes it, alone in its band and
+// inside the round edge, also under a message.
+void test_offline_button_is_clear() {
+  const int top = kOfflineButtonY - kOfflineButtonH / 2, bottom = kOfflineButtonY + kOfflineButtonH / 2;
+  for (int i = 0; i < 5; i++) {
+    FakeStorage st;
+    FakeRng rng;
+    AppConfig cfg;
+    cfg.firmware = "0.2.0";
+    App app(cfg, st, rng);
+    StoredSettings s;
+    s.server = "https://" + std::string(40, 'x') + ".example";
+    app.begin(s, 0);
+    app.setPortalInfo("TCGLense-Life-ABCD", "abcdefghjk", "192.168.4.1");
+    app.setWifi(i == 0 ? WifiState::Connecting : i == 1 ? WifiState::Portal : WifiState::Up, 0);
+    if (i >= 3) {
+      HttpRequest q;
+      uint32_t t;
+      app.nextRequest(Channel::Main, 0, q, t);
+      app.onResponse(Channel::Main, resp(200, pairJson()), 0);
+    }
+    uint64_t now = i == 4 ? 700000 : 1000;  // 4: the code has expired
+    app.serverRejected("not a usable URL, and a long text too", now);
+    TEST_ASSERT_TRUE(hasOfflineButton(app.screen()));
+    Canvas c(360, 360, g_buf.data());
+    renderApp(app, now, c);
+    std::string m = std::to_string(i);
+    for (int y = top; y < bottom; y++)
+      for (int x = 0; x < 360; x++) {
+        float dx = x + 0.5f - 180, dy = y + 0.5f - 180, d = std::sqrt(dx * dx + dy * dy);
+        uint16_t p = c.at(x, y);
+        if (d >= 174) continue;  // the ring
+        bool button = p == color::kSeatSelected || p == color::kText;
+        TEST_ASSERT_TRUE_MESSAGE(button || p == color::kBg, m.c_str());
+        if (button) TEST_ASSERT_TRUE_MESSAGE(offlineButtonAt(x, y), m.c_str());
+      }
+    TEST_ASSERT_TRUE_MESSAGE(countIn(90, top, 270, bottom, color::kSeatSelected) > 4000, m.c_str());
+    // Whole: not cut by the edge.
+    float hx = kOfflineButtonW / 2.0f - kOfflineButtonH / 2.0f, hy = kOfflineButtonY - 180;
+    TEST_ASSERT_TRUE(std::sqrt(hx * hx + hy * hy) + kOfflineButtonH / 2.0f < 174);
+  }
+}
+
+void test_offline_label_is_clear_of_the_seats() {
+  auto apart = [](float ax, float ay, float aw, float ah, float bx, float by, float bw, float bh) {
+    return std::fabs(ax - bx) >= (aw + bw) / 2 || std::fabs(ay - by) >= (ah + bh) / 2;
+  };
+  for (int n = 1; n <= 12; n++) {
+    Layout l = layoutFor(n);
+    for (const auto& r : l.regions) {
+      std::string m = "n=" + std::to_string(n);
+      TEST_ASSERT_TRUE_MESSAGE(apart(180, kOfflineLabelY, kOfflineLabelW, kOfflineLabelH, r.labelX, r.labelY,
+                                     textWidth(3, r.lifeScale), digitHeight(r.lifeScale)), m.c_str());
+      if (r.nameScale > 0)
+        TEST_ASSERT_TRUE_MESSAGE(apart(180, kOfflineLabelY, kOfflineLabelW, kOfflineLabelH, r.labelX, r.nameY,
+                                       textWidth(9, r.nameScale), 8 * r.nameScale), m.c_str());
+    }
+  }
+  TEST_ASSERT_TRUE(textWidth(std::string(kOfflineLabel).size(), 1) < kOfflineLabelW);
+}
+
+void test_render_offline_screens() {
+  FakeStorage st;
+  FakeRng rng;
+  App app(AppConfig(), st, rng);
+  StoredSettings s;
+  s.server = "https://t.example";
+  s.token = "tcgd_" + std::string(64, 'b');
+  s.tokenServer = s.server;
+  app.begin(s, 0);
+  app.setWifi(WifiState::Up, 0);
+  Canvas c(360, 360, g_buf.data());
+  auto send = [&](GestureType t, int y = 180) {
+    Gesture g;
+    g.type = t;
+    g.x = 180;
+    g.y = y;
+    app.onGesture(g, 0);
+  };
+  // The list isn't there yet, the "Local game" item is.
+  app.onKnob(1, 0);
+  renderApp(app, 0, c);
+  TEST_ASSERT_TRUE(countIn(40, 142, 320, 218, color::kSeatSelected) > 15000);
+  // A server game with an unsent change underneath, and no Wi-Fi.
+  HttpRequest q;
+  uint32_t t;
+  app.nextRequest(Channel::Main, 0, q, t);
+  app.onResponse(Channel::Main, resp(200, "{\"games\":[" + gameJson(42, "v", {40, 39}) + "]}"), 0);
+  app.onKnob(-2, 0);
+  send(GestureType::Tap);
+  TEST_ASSERT_TRUE(app.screen() == Screen::Game);
+  app.onKnob(-3, 0);
+  app.setWifi(WifiState::Portal, 0);
+  send(GestureType::Tap, kOfflineButtonY);
+  auto neutral = [&](Screen want) {
+    TEST_ASSERT_EQUAL_STRING(screenName(want), screenName(app.screen()));
+    app.tick(0);
+    renderApp(app, 0, c);
+    TEST_ASSERT_EQUAL_HEX16(color::kDim, c.at(3, 180));  // the ring
+    TEST_ASSERT_EQUAL(0, countIn(100, 10, 260, 34, color::kBad) + countIn(100, 10, 260, 34, color::kWarn));
+  };
+  neutral(Screen::OfflineNew);
+  send(GestureType::Tap, kOfflineFormRowY[2]);
+  neutral(Screen::OfflineGame);
+  TEST_ASSERT_TRUE(app.unsentChanges() > 0);
+  TEST_ASSERT_EQUAL(0, countIn(100, 330, 260, 350, color::kWarn));  // no "N unsent"
+  TEST_ASSERT_EQUAL_HEX16(color::kDim, c.at(180 - kOfflineLabelW / 2 + 4, kOfflineLabelY));
+  TEST_ASSERT_EQUAL_HEX16(kSeatPalette[0].selected, c.at(100, 320));
+  send(GestureType::SwipeRight);
+  send(GestureType::Tap, kOfflineButtonY);
+  neutral(Screen::OfflineMenu);
+  app.onKnob(1, 0);
+  send(GestureType::Tap);
+  send(GestureType::Tap, kOfflineFormRowY[2]);
+  neutral(Screen::OfflineReplace);
+  TEST_ASSERT_EQUAL(0, countIn(50, 170, 310, 270, color::kBad));  // "Keep" first
+  app.onKnob(1, 0);
+  renderApp(app, 0, c);
+  TEST_ASSERT_TRUE(countIn(50, 170, 310, 270, color::kBad) > 5000);
 }
 
 void test_wifi_setup_shows_firmware_version() {
@@ -551,6 +684,75 @@ void test_version_on_every_screen_but_the_counters() {
   p.check("counters, offline with unsent changes", Screen::Game, 11000, false);
 }
 
+// The local game's menu, form and warning have it, clear of their texts and
+// buttons and of a message; its life counters don't. (Pair::check() finds
+// anything that is drawn in the version's place.)
+void test_version_on_the_local_game_screens() {
+  for (WifiState wifi : {WifiState::Connecting, WifiState::Portal, WifiState::Up}) {
+    Pair p;
+    p.both([&](App& a) {
+      a.setPortalInfo("TCGLense-Life-ABCD", "abcdefghjk", "192.168.4.1");
+      a.setWifi(wifi, 0);
+    });
+    // With a message, then with the hint that is there without one.
+    auto check = [&](const char* what, Screen screen, bool version = true) {
+      p.both([](App& a) { a.serverRejected("not a usable URL, and a long text too", 0); });
+      p.check(what, screen, 0, version);
+      p.check(what, screen, 20000, version);
+    };
+    p.gesture(GestureType::Tap, 0, kOfflineButtonY);
+    check("local form", Screen::OfflineNew);
+    p.gesture(GestureType::Tap, 0, kOfflineFormRowY[2]);
+    check("local counters", Screen::OfflineGame, false);
+    p.both([](App& a) { a.onKnob(-3, 0); });
+    check("local counters, turned", Screen::OfflineGame, false);
+    p.gesture(GestureType::SwipeRight, 0);
+    p.gesture(GestureType::Tap, 0, kOfflineButtonY);
+    check("local menu", Screen::OfflineMenu);
+    p.gesture(GestureType::Tap, 0, kOfflineMenuRows[1].y);
+    p.gesture(GestureType::Tap, 0, kOfflineFormRowY[2]);
+    check("replace warning", Screen::OfflineReplace);
+  }
+}
+
+// On the local screens the hint and a message don't run into each other, nor
+// into the last row.
+void test_local_hints_and_messages_are_apart() {
+  Pair p;
+  p.gesture(GestureType::Tap, 0, kOfflineButtonY);
+  const uint16_t pill = rgb565(60, 64, 80);
+  auto check = [&](Screen screen, int lastRowBottom) {
+    for (bool message : {false, true}) {
+      if (message) p.both([](App& a) { a.serverRejected("not a usable URL, and a long text too", 0); });
+      p.check(screenName(screen), screen, message ? 0 : 20000);
+      auto row = [&](int y, uint16_t col) {
+        int n = 0;
+        for (int x = 0; x < 360; x++)  // inside the status ring, which is grey too
+          if ((x - 180) * (x - 180) + (y - 180) * (y - 180) < 170 * 170) n += p.buf[1][(size_t)y * 360 + x] == col;
+        return n;
+      };
+      // The rows of grey hint text between the last row and the version are never
+      // the message's own or the ones touching it.
+      int hint = 0;
+      for (int y = lastRowBottom + 1; y < 330; y++) {
+        if (!row(y, color::kDim)) continue;
+        hint++;
+        for (int near = y - 1; near <= y + 1; near++) TEST_ASSERT_EQUAL_MESSAGE(0, row(near, pill), screenName(screen));
+      }
+      if (!message) TEST_ASSERT_TRUE_MESSAGE(hint > 5, screenName(screen));
+      TEST_ASSERT_EQUAL_MESSAGE(message, row(318, pill) > 0, screenName(screen));
+    }
+  };
+  check(Screen::OfflineNew, kOfflineFormRowY[2] + 22);
+  p.gesture(GestureType::Tap, 0, kOfflineFormRowY[2]);
+  p.gesture(GestureType::SwipeRight, 0);
+  p.gesture(GestureType::Tap, 0, kOfflineButtonY);
+  check(Screen::OfflineMenu, kOfflineMenuRows[2].y + kOfflineMenuRows[2].h / 2);
+  p.gesture(GestureType::Tap, 0, kOfflineMenuRows[1].y);
+  p.gesture(GestureType::Tap, 0, kOfflineFormRowY[2]);
+  check(Screen::OfflineReplace, kOfflineReplaceRows[1].y + kOfflineReplaceRows[1].h / 2);
+}
+
 void test_version_on_finished_and_long() {
   for (int n = 1; n <= kMaxSeats; n++) {
     Pair p;
@@ -610,6 +812,13 @@ static std::vector<uint16_t> rendered(const App& app, uint64_t now) {
   return buf;
 }
 
+// The seats of the life counters on screen, 0 on any other screen.
+static size_t seatsOnScreen(const App& app) {
+  if (app.screen() == Screen::OfflineGame) return app.offlineGame().seats();
+  const GameSync* s = app.screen() == Screen::Game ? app.openSync() : nullptr;
+  return s && s->hasGame() ? s->game().players.size() : 0;
+}
+
 // The indicator (and the version beside it, where that is shown), with 2 px
 // around, must lie inside the status ring and cover nothing but the plain
 // background of the screen. `bare`: the same app without a version.
@@ -618,9 +827,7 @@ static void checkBatteryIsClear(App& app, App& bare, uint64_t now, const std::st
   bare.setBattery(BatteryStatus());
   std::vector<uint16_t> unknown = rendered(app, now), plain = rendered(bare, now);
   std::vector<uint16_t> grounds = {color::kBg};
-  const GameSync* s = app.openSync();
-  bool game = app.screen() == Screen::Game && s && s->hasGame();
-  size_t seats = game ? s->game().players.size() : 0;
+  size_t seats = seatsOnScreen(app);
   if (seats >= 3) grounds = {color::kCenter};
   if (seats == 1 || seats == 2)
     for (size_t i = 0; i < seats; i++) {
@@ -678,6 +885,27 @@ struct BatteryRig : Pair {
     act(GestureType::Tap);
     TEST_ASSERT_TRUE(app.screen() == Screen::Game);
   }
+  // Start a local game from the current screen, which must have the button for it.
+  void openLocal(int players, int life) {
+    gesture(GestureType::Tap, now, kOfflineButtonY);
+    TEST_ASSERT_TRUE(app.screen() == Screen::OfflineNew);
+    knob(players - app.offlineForm().players);
+    gesture(GestureType::Tap, now, kOfflineFormRowY[1]);
+    for (int i = 0; i < 3000 && app.offlineForm().life != life; i++) knob(app.offlineForm().life < life ? 1 : -1);
+    gesture(GestureType::Tap, now, kOfflineFormRowY[2]);
+    TEST_ASSERT_TRUE(app.screen() == Screen::OfflineGame);
+    TEST_ASSERT_EQUAL(players, app.offlineGame().seats());
+    TEST_ASSERT_EQUAL(life, app.offlineGame().life(0));
+  }
+  // The same with a server game of `online` seats open underneath.
+  void openLocalOver(int online, int players, int life) {
+    openGame(std::vector<int>(online, 40));
+    setWifi(WifiState::Portal);
+    openLocal(players, life);
+    setWifi(WifiState::Up);
+    TEST_ASSERT_TRUE(app.openSync() && app.openSync()->hasGame());
+    TEST_ASSERT_EQUAL(online, (int)app.openSync()->game().players.size());
+  }
   void clear(const std::string& what) {
     checkBatteryIsClear(app, *apps[0], now, what);
     checkBatteryIsClear(*apps[0], *apps[0], now, what + ", no version");
@@ -716,7 +944,9 @@ void test_battery_clear_on_every_screen() {
   r.answer("{\"games\":[" + gameJson(42, "v", std::vector<int>(12, 40)) + "," + gameJson(43, "v", {40}) + "]}", r.now);
   r.knob(1);
   r.clearAll("picker");
-  r.knob(1);
+  r.knob(9);
+  r.clearAll("picker, on Local game");
+  r.knob(-1);
   r.act(GestureType::Tap);
   TEST_ASSERT_TRUE(r.app.screen() == Screen::NewGame);
   for (int i = 0; i < 4; i++, r.act(GestureType::Tap)) r.clearAll("new game");
@@ -774,6 +1004,58 @@ void test_battery_clear_in_every_game() {
       TEST_ASSERT_TRUE(r.app.screen() == Screen::Finished);
       r.clearAll(what + ", finished");
     }
+}
+
+void test_battery_clear_on_the_local_game_screens() {
+  for (WifiState wifi : {WifiState::Connecting, WifiState::Portal, WifiState::Up}) {
+    BatteryRig r;
+    r.setWifi(wifi);
+    auto at = [&](Screen want, int focus) {
+      TEST_ASSERT_EQUAL_STRING(screenName(want), screenName(r.app.screen()));
+      r.clearAll(std::string(screenName(want)) + ", on " + std::to_string(focus));
+    };
+    r.gesture(GestureType::Tap, r.now, kOfflineButtonY);
+    at(Screen::OfflineNew, 0);
+    r.gesture(GestureType::Tap, r.now, kOfflineFormRowY[1]);
+    at(Screen::OfflineNew, 1);
+    r.gesture(GestureType::Tap, r.now, kOfflineFormRowY[2]);
+    TEST_ASSERT_TRUE(r.app.screen() == Screen::OfflineGame);
+    r.act(GestureType::SwipeRight);
+    r.gesture(GestureType::Tap, r.now, kOfflineButtonY);
+    for (int i = 0; i < App::kOfflineMenuItems; i++, r.knob(1)) at(Screen::OfflineMenu, i);
+    r.gesture(GestureType::Tap, r.now, kOfflineMenuRows[1].y);
+    r.gesture(GestureType::Tap, r.now, kOfflineFormRowY[2]);
+    for (int i = 0; i < 2; i++, r.knob(1)) at(Screen::OfflineReplace, i);
+    r.act(GestureType::SwipeRight);
+    at(Screen::OfflineNew, 2);  // Start has the focus
+  }
+}
+
+// On its own, and over a server game that has another number of seats: the
+// indicator goes by the game on screen.
+void test_battery_clear_in_every_local_game() {
+  for (int n = 1; n <= 12; n++)
+    for (int online : {0, n <= 2 ? 12 : 1, n == 2 ? 1 : 2})
+      for (int life : {7, 9999}) {
+        std::string what = std::to_string(n) + " local seats at " + std::to_string(life) + " over " + std::to_string(online);
+        BatteryRig r;
+        if (online) r.openLocalOver(online, n, life);
+        else r.openLocal(n, life);
+        TEST_ASSERT_EQUAL_MESSAGE(online == 0, r.app.openSync() == nullptr, what.c_str());
+        r.clearAll(what);
+        for (int seat = 0; seat < std::min(n, 2); seat++) {
+          Layout l = layoutFor(n);
+          Gesture g;
+          g.type = GestureType::Tap;
+          g.x = (int)l.regions[seat].labelX;
+          g.y = (int)l.regions[seat].labelY;
+          r.both([&](App& a) { a.onGesture(g, r.now); });
+          TEST_ASSERT_EQUAL(seat, r.app.offlineGame().selected());
+          r.knob(-127);
+          TEST_ASSERT_EQUAL(-127, r.app.offlineGame().delta(seat));
+          r.clearAll(what + ", turned");
+        }
+      }
 }
 
 void test_battery_look() {
@@ -850,7 +1132,15 @@ void test_battery_label_fill_and_ground() {
     BatteryRig r;
     r.openGame(std::vector<int>(n, 40));
     look(r.app, r.now, kGameY[n - 1], color::kCenter, "");
+    BatteryRig local, over;
+    local.openLocal(n, 40);
+    look(local.app, local.now, kGameY[n - 1], color::kCenter, "");
+    over.openLocalOver(n % 3 + 1, n, 40);
+    look(over.app, over.now, kGameY[n - 1], color::kCenter, "");
   }
+  BatteryRig form;
+  form.gesture(GestureType::Tap, form.now, kOfflineButtonY);
+  look(form.app, form.now, 336, color::kBg, "v0.2.1");
 }
 
 void test_battery_beside_a_long_version() {
@@ -888,12 +1178,19 @@ int main(int, char**) {
   RUN_TEST(test_seat_color_follows_position);
   RUN_TEST(test_render_game_highlights_selected);
   RUN_TEST(test_render_every_screen);
+  RUN_TEST(test_offline_button_is_clear);
+  RUN_TEST(test_offline_label_is_clear_of_the_seats);
+  RUN_TEST(test_render_offline_screens);
   RUN_TEST(test_wifi_setup_shows_firmware_version);
   RUN_TEST(test_version_on_every_screen_but_the_counters);
+  RUN_TEST(test_version_on_the_local_game_screens);
+  RUN_TEST(test_local_hints_and_messages_are_apart);
   RUN_TEST(test_version_on_finished_and_long);
   RUN_TEST(test_battery_clear_on_every_screen);
   RUN_TEST(test_battery_clear_in_settings);
   RUN_TEST(test_battery_clear_in_every_game);
+  RUN_TEST(test_battery_clear_on_the_local_game_screens);
+  RUN_TEST(test_battery_clear_in_every_local_game);
   RUN_TEST(test_battery_look);
   RUN_TEST(test_battery_label_fill_and_ground);
   RUN_TEST(test_battery_beside_a_long_version);

@@ -35,11 +35,15 @@ std::string hostOf(const std::string& url) {
 
 // The outer status ring and the top status word.
 void statusRing(const App& app, uint64_t nowMs, Canvas& c) {
+  if (app.offlineOpen()) {
+    c.fillRing(kCx, kCy, 175, 179, color::kDim);  // no server in it: nothing to warn about
+    return;
+  }
   uint16_t col = color::kOk;
   std::string word;
   if (app.wifi() != WifiState::Up) {
     col = color::kBad;
-    word = "OFFLINE";
+    word = "NO WI-FI";
   } else if (app.backingOff(nowMs)) {
     col = color::kWarn;
     word = "RETRYING";
@@ -48,8 +52,11 @@ void statusRing(const App& app, uint64_t nowMs, Canvas& c) {
   }
   c.fillRing(kCx, kCy, 175, 179, col);
   if (!word.empty()) {
-    c.fillPill(kCx, 24, 96, 18, col);
-    c.drawText(kCx, 24, word, 1, color::kBg);
+    // Over a game: where the local game's label goes, clear of the seats' totals.
+    bool game = app.screen() == Screen::Game;
+    int y = game ? kOfflineLabelY : 24;
+    c.fillPill(kCx, y, game ? kOfflineLabelW : 96, game ? kOfflineLabelH : 18, col);
+    c.drawText(kCx, y, word, 1, color::kBg);
   }
 }
 
@@ -86,15 +93,13 @@ void battery(const BatteryStatus& b, int x, int y, uint16_t ground, Canvas& c) {
   c.drawText(x + kBatteryLabelX, y, batteryLabel(b), 1, line, Align::Left);
 }
 
-// With the life counters on screen: in the centre disc, above the seat's name.
+// With `seats` life counters on screen: in the centre disc, above the seat's name.
 // With 1-2 seats there is none, so it goes under the name / on the line between
 // the halves, on a dark pill of its own.
-void gameBattery(const App& app, Canvas& c) {
-  const BatteryStatus& b = app.battery();
+void gameBattery(const BatteryStatus& b, int seats, Canvas& c) {
   if (b.source == PowerSource::Unknown) return;
-  size_t n = app.openSync()->game().players.size();
-  int y = n >= 3 ? 131 : n == 2 ? kCy : 290, w = batteryWidth(b);
-  if (n <= 2) c.fillPill(kCx, y, w + 16, 18, color::kCenter);
+  int y = seats >= 3 ? 131 : seats == 2 ? kCy : 290, w = batteryWidth(b);
+  if (seats <= 2) c.fillPill(kCx, y, w + 16, 18, color::kCenter);
   battery(b, kCx - w / 2, y, color::kCenter, c);
 }
 
@@ -127,23 +132,29 @@ void toast(const App& app, uint64_t nowMs, Canvas& c, int y = 318) {
   c.drawText(kCx, y, s, 1, color::kText);
 }
 
+void offlineButton(Canvas& c) {
+  c.fillPill(kCx, kOfflineButtonY, kOfflineButtonW, kOfflineButtonH, color::kSeatSelected);
+  c.drawText(kCx, kOfflineButtonY, "Local game", 2, color::kText);
+}
+
 void wifiSetup(const App& app, Canvas& c) {
   if (app.portalClosable()) text(c, 44, "Hold: back", 1, color::kDim);
   text(c, 70, "Wi-Fi setup", 2, color::kAccent);
   text(c, 110, "Join this Wi-Fi:", 1, color::kDim);
   text(c, 135, app.portalSsid().empty() ? std::string("(starting...)") : app.portalSsid(), 2, color::kText);
   text(c, 168, "Password:", 1, color::kDim);
-  text(c, 193, app.portalPassword(), 2, color::kText);
-  text(c, 232, "A setup page opens. If not,", 1, color::kDim);
-  text(c, 248, "browse to " + (app.portalIp().empty() ? std::string("192.168.4.1") : app.portalIp()), 1,
+  text(c, 190, app.portalPassword(), 2, color::kText);
+  text(c, 218, "A setup page opens. If not,", 1, color::kDim);
+  text(c, 233, "browse to " + (app.portalIp().empty() ? std::string("192.168.4.1") : app.portalIp()), 1,
        color::kDim);
   if (!app.serverError().empty()) {
-    text(c, 272, "Server not changed:", 1, color::kWarn);
-    text(c, 288, app.serverError(), 1, color::kWarn);
+    text(c, 257, "Server not changed:", 1, color::kWarn);
+    text(c, 272, app.serverError(), 1, color::kWarn);
   } else {
-    text(c, 272, "Pick your Wi-Fi, check the", 1, color::kDim);
-    text(c, 288, "TCGLense server URL, save.", 1, color::kDim);
+    text(c, 257, "Pick your Wi-Fi, check the", 1, color::kDim);
+    text(c, 272, "TCGLense server URL, save.", 1, color::kDim);
   }
+  offlineButton(c);
 }
 
 void wifiConnecting(const App& app, uint64_t nowMs, Canvas& c) {
@@ -151,15 +162,17 @@ void wifiConnecting(const App& app, uint64_t nowMs, Canvas& c) {
   text(c, 150, "Connecting" + std::string(dots, '.'), 2, color::kText);
   text(c, 190, "to Wi-Fi", 2, color::kDim);
   text(c, 240, hostOf(app.server()), 1, color::kDim);
-  text(c, 300, "Hold: Wi-Fi setup", 1, color::kDim);
+  text(c, 268, "Hold: Wi-Fi setup", 1, color::kDim);
+  offlineButton(c);
 }
 
 void pairing(const App& app, uint64_t nowMs, Canvas& c) {
+  offlineButton(c);
   if (!app.havePairing()) {
     text(c, 150, "Getting a", 2, color::kText);
     text(c, 180, "pairing code...", 2, color::kText);
     text(c, 230, hostOf(app.server()), 1, color::kDim);
-    text(c, 300, "Hold: settings", 1, color::kDim);
+    text(c, 268, "Hold: settings", 1, color::kDim);
     return;
   }
   const PairInfo& p = app.pairInfo();
@@ -167,19 +180,20 @@ void pairing(const App& app, uint64_t nowMs, Canvas& c) {
   std::vector<uint8_t> qr;
   if (makeQr(p.verificationUrl, qr)) {
     int n = qrSize(qr);
-    int module = (n + 4) * 4 <= 176 ? 4 : 3;
+    int module = 4;
+    while (module > 1 && (n + 4) * module > 168) module--;
     int side = (n + 4) * module;
-    c.drawQr(qr, kCx - side / 2, 152 - side / 2, module, color::kQrDark, color::kQrLight);
+    c.drawQr(qr, kCx - side / 2, 138 - side / 2, module, color::kQrDark, color::kQrLight);
   }
-  text(c, 262, p.userCode, 3, color::kText);
+  text(c, 238, p.userCode, 3, color::kText);
   uint32_t left = app.pairSecondsLeft(nowMs);
   if (left > 0) {
     char buf[40];
     snprintf(buf, sizeof(buf), "Scan, or type the code  %u:%02u", (unsigned)(left / 60), (unsigned)(left % 60));
-    text(c, 288, buf, 1, color::kDim);
-    text(c, 302, hostOf(app.server()) + "/life-devices/pair", 1, color::kDim);
+    text(c, 260, buf, 1, color::kDim);
+    text(c, 274, hostOf(app.server()) + "/life-devices/pair", 1, color::kDim);
   } else {
-    text(c, 296, "Code expired - tap for a new one", 1, color::kWarn);
+    text(c, 264, "Code expired - tap for a new one", 1, color::kWarn);
   }
 }
 
@@ -196,25 +210,28 @@ std::string gameSummary(const DeviceGame& g) {
 
 void picker(const App& app, Canvas& c) {
   text(c, 52, "Games", 2, color::kAccent);
-  if (!app.gamesLoaded()) {
-    text(c, 180, "Loading...", 2, color::kDim);
-    return;
-  }
   const auto& games = app.games();
   int n = (int)games.size();
   int f = app.pickerFocus();
-  auto title = [&](int i) { return i < n ? gameTitle(games[i]) : std::string("+ New game"); };
+  auto title = [&](int i) { return i < n ? gameTitle(games[i]) : std::string(i == n ? "+ New game" : "Local game"); };
   // The focused item in the middle, its neighbours dimmed above and below.
   c.fillPill(kCx, 180, 300, 76, color::kSeatSelected);
   text(c, f < n ? 168 : 180, title(f), 2, color::kText);
   if (f < n) text(c, 196, gameSummary(games[f]), 1, color::kText);
   if (f > 0) text(c, 112, title(f - 1), 2, color::kDim);
-  if (f + 1 <= n) text(c, 248, title(f + 1), 2, color::kDim);
+  if (f + 1 < app.pickerItems()) text(c, 248, title(f + 1), 2, color::kDim);
   char pos[32];
-  snprintf(pos, sizeof(pos), "%d / %d", f + 1, n + 1);
+  snprintf(pos, sizeof(pos), "%d / %d", f + 1, app.pickerItems());
   text(c, 290, pos, 1, color::kDim);
-  if (n == 0) text(c, 82, "No active games", 1, color::kDim);
   if (app.starting()) text(c, 82, "Starting...", 1, color::kWarn);
+  else if (!app.gamesLoaded()) text(c, 82, "Loading the list...", 1, color::kDim);
+  else if (n == 0) text(c, 82, "No active games", 1, color::kDim);
+}
+
+void formRow(Canvas& c, int y, const char* label, const std::string& value, bool focus) {
+  if (focus) c.fillPill(kCx, y, 280, 2 * kFormRowHalfH - 4, color::kSeatSelected);
+  c.drawText(kCx - 120, y, label, 2, focus ? color::kText : color::kDim, Align::Left);
+  c.drawText(kCx + 120, y, value, 2, color::kText, Align::Right);
 }
 
 void newGame(const App& app, uint64_t nowMs, Canvas& c) {
@@ -223,13 +240,7 @@ void newGame(const App& app, uint64_t nowMs, Canvas& c) {
   const char* labels[3] = {"Players", "Life", "Format"};
   std::string values[3] = {std::to_string(f.players), std::to_string(f.life),
                            kFormats[f.formatIndex][0] ? kFormats[f.formatIndex] : "none"};
-  for (int i = 0; i < 3; i++) {
-    int y = kFormRowY[i];
-    bool focus = f.focus == i;
-    if (focus) c.fillPill(kCx, y, 280, 2 * kFormRowHalfH - 4, color::kSeatSelected);
-    c.drawText(kCx - 120, y, labels[i], 2, focus ? color::kText : color::kDim, Align::Left);
-    c.drawText(kCx + 120, y, values[i], 2, color::kText, Align::Right);
-  }
+  for (int i = 0; i < 3; i++) formRow(c, kFormRowY[i], labels[i], values[i], f.focus == i);
   bool sf = f.focus == NewGameForm::Start;
   c.fillPill(kCx, kFormRowY[3], 150, 44, app.starting() ? color::kDim : (sf ? color::kOk : rgb565(30, 90, 55)));
   c.drawText(kCx, kFormRowY[3], app.starting() ? "Starting" : "Start", 2, color::kText);
@@ -267,6 +278,59 @@ void settings(const App& app, uint64_t nowMs, Canvas& c) {
     }
   }
   if (app.editingBrightness() && app.message(nowMs).empty()) text(c, 308, "Turn: change  Tap: done", 1, color::kDim);
+}
+
+// `row` is where the touch handling takes it (layout.h).
+void choiceRow(Canvas& c, const TapRow& row, const char* label, bool focus, uint16_t focusColor, int labelDy = 0) {
+  if (focus) c.fillPill(kCx, row.y, row.w, row.h, focusColor);
+  text(c, row.y + labelDy, label, 2, focus ? color::kText : color::kDim);
+}
+
+void choiceHint(Canvas& c) { text(c, 296, "Turn: choose  Tap: confirm", 1, color::kDim); }
+
+void offlineMenu(const App& app, Canvas& c) {
+  text(c, 66, "Local game", 2, color::kAccent);
+  int f = app.offlineMenuFocus();
+  const TapRow* rows = kOfflineMenuRows;
+  choiceRow(c, rows[0], "Resume", f == 0, color::kSeatSelected, -12);
+  c.drawText(kCx, rows[0].y + 14, fitText(gameSummary(app.offlineGame().game()), 270, 1), 1, f == 0 ? color::kText : color::kDim);
+  choiceRow(c, rows[1], "New game", f == 1, color::kSeatSelected);
+  choiceRow(c, rows[2], "Back", f == 2, color::kSeatSelected);
+  choiceHint(c);
+}
+
+void offlineNew(const App& app, uint64_t nowMs, Canvas& c) {
+  const OfflineForm& f = app.offlineForm();
+  text(c, 66, "New local game", 2, color::kAccent);
+  text(c, 90, "Kept on this counter only", 1, color::kDim);
+  formRow(c, kOfflineFormRowY[0], "Players", std::to_string(f.players), f.focus == OfflineForm::Players);
+  formRow(c, kOfflineFormRowY[1], "Life", std::to_string(f.life), f.focus == OfflineForm::Life);
+  c.fillPill(kCx, kOfflineFormRowY[2], 150, 44, f.focus == OfflineForm::Start ? color::kOk : rgb565(30, 90, 55));
+  c.drawText(kCx, kOfflineFormRowY[2], "Start", 2, color::kText);
+  if (app.message(nowMs).empty()) text(c, 308, "Turn: change  Tap: next", 1, color::kDim);
+}
+
+void offlineReplace(const App& app, Canvas& c) {
+  text(c, 66, "Replace game?", 2, color::kWarn);
+  text(c, 98, "Only one local game is kept.", 1, color::kText);
+  text(c, 114, "Starting a new one deletes this one:", 1, color::kText);
+  text(c, 142, gameSummary(app.offlineGame().game()), 1, color::kWarn);
+  bool rep = app.offlineReplaceFocused();
+  choiceRow(c, kOfflineReplaceRows[0], "Keep saved game", !rep, color::kSeatSelected);
+  choiceRow(c, kOfflineReplaceRows[1], "Delete, start new", rep, color::kBad);
+  choiceHint(c);
+}
+
+void offlineGame(const OfflineGame& o, Canvas& c) {
+  int lives[kMaxSeats] = {0}, delta[kMaxSeats] = {0};
+  for (int i = 0; i < o.seats(); i++) {
+    lives[i] = o.life(i);
+    delta[i] = o.delta(i);
+  }
+  renderGame(o.game(), lives, delta, o.selected(), c);
+  // At the rim, clear of every seat's total and name (tested in test_ui).
+  c.fillPill(kCx, kOfflineLabelY, kOfflineLabelW, kOfflineLabelH, color::kDim);
+  c.drawText(kCx, kOfflineLabelY, kOfflineLabel, 1, color::kBg);
 }
 
 uint16_t resultColor(SeatResult r) {
@@ -366,7 +430,7 @@ void renderGame(const DeviceGame& g, const int* lives, const int* pending, int s
 
 void renderApp(const App& app, uint64_t nowMs, Canvas& c) {
   c.fill(color::kBg);
-  bool counters = false;  // the life counters fill the screen: no room for anything else
+  int counters = 0;  // the seats of the game on screen: they fill it, no room for anything else
   switch (app.screen()) {
     case Screen::WifiSetup: wifiSetup(app, c); break;
     case Screen::WifiConnecting: wifiConnecting(app, nowMs, c); break;
@@ -375,6 +439,13 @@ void renderApp(const App& app, uint64_t nowMs, Canvas& c) {
     case Screen::NewGame: newGame(app, nowMs, c); break;
     case Screen::Settings: settings(app, nowMs, c); break;
     case Screen::Finished: finished(app, c); break;
+    case Screen::OfflineMenu: offlineMenu(app, c); break;
+    case Screen::OfflineNew: offlineNew(app, nowMs, c); break;
+    case Screen::OfflineReplace: offlineReplace(app, c); break;
+    case Screen::OfflineGame:
+      counters = app.offlineGame().seats();
+      offlineGame(app.offlineGame(), c);
+      break;
     case Screen::Game: {
       const GameSync* s = app.openSync();
       if (!s || !s->hasGame()) {
@@ -382,7 +453,7 @@ void renderApp(const App& app, uint64_t nowMs, Canvas& c) {
         break;
       }
       const DeviceGame& g = s->game();
-      counters = !g.players.empty();
+      counters = (int)g.players.size();
       int lives[kMaxSeats] = {0}, pend[kMaxSeats] = {0};
       for (size_t i = 0; i < g.players.size() && i < (size_t)kMaxSeats; i++) {
         lives[i] = s->displayLife(i);
@@ -396,10 +467,12 @@ void renderApp(const App& app, uint64_t nowMs, Canvas& c) {
       break;
     }
   }
-  if (counters) gameBattery(app, c);
+  if (counters > 0) gameBattery(app.battery(), counters, c);
   else footer(app, c);
   statusRing(app, nowMs, c);
-  toast(app, nowMs, c, app.screen() == Screen::Game ? 52 : 318);
+  // Clear of the "Local game" button and of the lower seats.
+  bool top = hasOfflineButton(app.screen()) || app.screen() == Screen::Game || app.screen() == Screen::OfflineGame;
+  toast(app, nowMs, c, top ? 52 : 318);
 }
 
 }  // namespace tcgd

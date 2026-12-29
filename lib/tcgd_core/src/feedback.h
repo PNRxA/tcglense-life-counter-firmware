@@ -88,8 +88,14 @@ struct RingInput {
   int life = 0;  // the total shown for that seat
 };
 
-// What the ring shows. Steadily the selected seat's colour; while offline (red)
-// or retrying (amber) every other LED shows that instead. When the seat's
+// What the ring has to show for the App's current state. `allowed`: off until
+// the device has been online once and while the setup hotspot is open - then
+// the radio draws the most, off the same battery. That includes an offline game,
+// which otherwise has the ring of any game, minus the warnings.
+RingInput ringInput(const App& app, ScreenPower power, uint64_t nowMs);
+
+// What the ring shows. Steadily the selected seat's colour; without Wi-Fi (red)
+// or while retrying (amber) every other LED shows that instead. When the seat's
 // total changes the whole ring blinks, warnings included: dark, then red
 // (down) or green (up), dark, then back. The dark gaps make it show on seats
 // that are red or green themselves.

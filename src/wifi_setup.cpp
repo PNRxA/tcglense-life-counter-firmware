@@ -146,6 +146,7 @@ bool WifiSetup::process() {
   in.up = WiFi.status() == WL_CONNECTED;
   in.saved = in.up || readSaved();
   in.save = save_;
+  in.offlineGame = offlineGame_;
   save_ = PortalPolicy::Save::None;
   if (in.save == PortalPolicy::Save::ServerOnly && !normalizeBaseUrl(server_->getValue()).ok)
     in.save = PortalPolicy::Save::Rejected;

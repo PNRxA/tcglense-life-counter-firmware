@@ -1,6 +1,7 @@
 #include "feedback.h"
 
 #include "canvas.h"
+#include "screens.h"
 
 namespace tcgd {
 
@@ -46,6 +47,38 @@ LedColor ledColor(uint16_t c, int levelSum) {
   o.g = (uint8_t)(g * (long long)levelSum / sum);
   o.b = (uint8_t)(b * (long long)levelSum / sum);
   return o;
+}
+
+RingInput ringInput(const App& app, ScreenPower power, uint64_t nowMs) {
+  RingInput in;
+  in.allowed = app.everOnline() && app.wifi() != WifiState::Portal;
+  in.power = power;
+  in.brightness = app.ledBrightness();
+  if (app.offlineOpen()) {
+    // No Wi-Fi is no trouble here: only the seat's colour and its flashes.
+    if (app.screen() != Screen::OfflineGame) return in;
+    const OfflineGame& g = app.offlineGame();
+    in.inGame = true;
+    in.seatColor = seatColors(g.selected()).selected;
+    in.gameId = 0;  // no server game has it
+    in.seatId = g.selected() + 1;
+    in.life = g.life(g.selected());
+    return in;
+  }
+  in.preview = app.editingBrightness();
+  in.previewColor = seatColors(0).selected;  // no seat is selected in the settings
+  in.offline = app.wifi() != WifiState::Up;
+  in.retrying = app.backingOff(nowMs);
+  const GameSync* s = app.screen() == Screen::Game ? app.openSync() : nullptr;
+  int seat = s && s->hasGame() ? app.selectedSeatIndex() : -1;
+  if (seat >= 0) {
+    in.inGame = true;
+    in.seatColor = seatColors(s->game().players[seat].position).selected;
+    in.gameId = app.openGameId();
+    in.seatId = app.selectedPlayer();
+    in.life = s->displayLife(seat);
+  }
+  return in;
 }
 
 int RingLogic::lightUps(uint64_t nowMs) const {

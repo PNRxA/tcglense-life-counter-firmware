@@ -30,6 +30,16 @@ struct FakeStorage : tcgd::Storage {
     name.clear();
     clears++;
   }
+  std::string offline;
+  int offlineSaves = 0, offlineTries = 0;
+  bool offlineFails = false;
+  bool saveOfflineGame(const std::string& encoded) override {
+    offlineTries++;
+    if (offlineFails) return false;
+    offline = encoded;
+    offlineSaves++;
+    return true;
+  }
 };
 
 struct FakeRng : tcgd::Rng {

@@ -241,7 +241,8 @@ void pollBattery(uint64_t now) {
 
 // The motor and the LED ring. Both stay off until the device has been online
 // once and whenever the setup hotspot is open: that is when the radio draws
-// the most, and they run off the same battery.
+// the most, and they run off the same battery. That holds for an offline game
+// too, so one played before the first connection is silent and dark.
 void feedback(uint64_t now) {
   ScreenPower power = g_backlight >= BACKLIGHT_ON ? ScreenPower::On
                       : g_backlight > 0           ? ScreenPower::Dim
@@ -250,24 +251,8 @@ void feedback(uint64_t now) {
   RingInput in;
   {
     std::lock_guard<std::mutex> l(g_mu);
-    Screen screen = g_app->screen();
-    in.allowed = g_app->everOnline() && g_app->wifi() != WifiState::Portal;
-    in.power = power;
-    in.brightness = g_app->ledBrightness();
-    in.preview = g_app->editingBrightness();
-    in.previewColor = seatColors(0).selected;  // no seat is selected in the settings
-    in.offline = g_app->wifi() != WifiState::Up;
-    in.retrying = g_app->backingOff(now);
-    const GameSync* s = screen == Screen::Game ? g_app->openSync() : nullptr;
-    int seat = s && s->hasGame() ? g_app->selectedSeatIndex() : -1;
-    if (seat >= 0) {
-      in.inGame = true;
-      in.seatColor = seatColors(s->game().players[seat].position).selected;
-      in.gameId = g_app->openGameId();
-      in.seatId = g_app->selectedPlayer();
-      in.life = s->displayLife(seat);
-    }
-    effect = g_hapticLogic.update(in.allowed, power, screen, now);
+    in = ringInput(*g_app, power, now);
+    effect = g_hapticLogic.update(in.allowed, power, g_app->screen(), now);
   }
   g_haptics.play(effect);
   LedColor px[kMaxRingLeds];
@@ -390,6 +375,7 @@ void loop() {
         g_app->serverRejected(b.error, now);
       }
     }
+    g_wifi.setOfflineGame(g_app->offlineOpen());
     if (g_app->takePortalRequest()) g_wifi.openPortal();
     if (g_app->takePortalCloseRequest()) g_wifi.closePortal();
   }
