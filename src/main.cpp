@@ -225,6 +225,9 @@ void feedback(uint64_t now) {
     Screen screen = g_app->screen();
     in.allowed = g_app->everOnline() && g_app->wifi() != WifiState::Portal;
     in.power = power;
+    in.brightness = g_app->ledBrightness();
+    in.preview = g_app->editingBrightness();
+    in.previewColor = seatColors(0).selected;  // no seat is selected in the settings
     in.offline = g_app->wifi() != WifiState::Up;
     in.retrying = g_app->backingOff(now);
     const GameSync* s = screen == Screen::Game ? g_app->openSync() : nullptr;
@@ -290,6 +293,7 @@ void setup() {
   AppConfig cfg;
   cfg.model = BOARD_MODEL;
   cfg.firmware = TCGD_FIRMWARE_VERSION;
+  cfg.ledRing = g_leds.enabled();
   g_app = new App(cfg, g_storage, g_rng, appLog);
   g_app->begin(s, nowMs());
   g_app->setPortalInfo(g_apSsid, g_apPassword, "192.168.4.1");

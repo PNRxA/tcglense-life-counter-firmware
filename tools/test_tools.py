@@ -166,6 +166,25 @@ class EndToEnd(unittest.TestCase):
         s.next_line("APPROVED", 20)  # auto-approved again
         self.assertTrue(os.path.exists(self.state_file))
 
+    def test_led_brightness_survives_restart_and_unpairing(self):
+        m, s, gid = self.paired_in_game()
+        for c in ("back", "expect-screen picker", "long", "expect-screen settings", "knob 1", "tap 180 180", "knob -4"):
+            s.cmd(c)
+        self.assertNotIn("led_brightness", open(self.state_file).read())  # only when done
+        s.cmd("tap 180 180")
+        s.next_line("LED brightness=60", 5)
+        s.cmd("back")
+        m.post("/mock/revoke")
+        s.next_line("UNAUTHORIZED", 30)
+        s.next_line("APPROVED", 20)
+        s.close()
+        self.assertEqual(os.stat(self.state_file).st_mode & 0o777, 0o600)
+        s2 = simdriver.Sim(m.url, self.state_file)
+        self.addCleanup(s2.close)
+        s2.next_line("GAMES", 15)
+        s2.cmd("state")
+        self.assertEqual(fields(s2.next_line("STATE", 5))["led"], "60")
+
     def test_token_is_reused_and_games_listed(self):
         m, s, gid = self.paired_in_game()
         s.close()

@@ -109,6 +109,11 @@ void App::begin(const StoredSettings& s, uint64_t nowMs) {
     settings_.deviceId = 0;
     settings_.deviceName.clear();
   }
+  // Whatever flash holds, only what the knob can set.
+  int led = std::max(0, std::min(100, settings_.ledBrightness));
+  settings_.ledBrightness = (led + kLedBrightnessStep / 2) / kLedBrightnessStep * kLedBrightnessStep;
+  savedBrightness_ = settings_.ledBrightness;
+  editBrightness_ = false;
   screen_ = paired() ? Screen::Picker : Screen::Pairing;
   listStale_ = true;
   (void)nowMs;
@@ -268,8 +273,8 @@ void App::netFail(Channel ch, const char* what, const HttpResponse& r, uint64_t 
 
 void App::wipeCredential(const std::string& why, uint64_t nowMs) {
   size_t dropped = unsentChanges();
-  log("UNAUTHORIZED why=\"" + why + "\" dropped=" + std::to_string(dropped));
   storage_.clearCredential();
+  log("UNAUTHORIZED why=\"" + why + "\" dropped=" + std::to_string(dropped));
   settings_.token.clear();
   settings_.tokenServer.clear();
   settings_.deviceId = 0;
@@ -412,6 +417,8 @@ void App::tick(uint64_t nowMs) {
     if (s->bufferedCount() + s->frozenCount() != before) touch();
   }
   reapSyncs();
+  // The settings can close under the user (portal, unpaired, another server).
+  if (editBrightness_ && (screen() != Screen::Settings || nowMs >= editUntil_)) finishBrightnessEdit();
   if (screen_ == Screen::Picker && paired() && nowMs - listAtMs_ >= cfg_.listRefreshMs) listStale_ = true;
   // Repaint once a second for the pairing countdown, and when a toast expires.
   if (screen() == Screen::Pairing && nowMs / 1000 != lastSecond_) {
@@ -788,7 +795,16 @@ void App::onKnob(int steps, uint64_t nowMs) {
       touch();
       break;
     case Screen::Settings: {
-      int f = std::max(0, std::min(kSettingsItems - 1, settingsFocus_ + steps));
+      if (editBrightness_) {
+        editUntil_ = nowMs + cfg_.editMs;
+        int v = std::max(0, std::min(100, settings_.ledBrightness + steps * kLedBrightnessStep));
+        if (v != settings_.ledBrightness) {
+          settings_.ledBrightness = v;
+          touch();
+        }
+        break;
+      }
+      int f = std::max(0, std::min(settingsRows() - 1, settingsFocus_ + steps));
       if (f != settingsFocus_) {
         settingsFocus_ = f;
         touch();
@@ -890,24 +906,50 @@ void App::onFinishedGesture(const Gesture& g, uint64_t nowMs) {
   }
 }
 
+SettingsRow App::settingsRow(int i) const {
+  if (i > 0 && !cfg_.ledRing) i++;
+  return (SettingsRow)i;
+}
+
+// Saves once per edit, not per detent: flash wears.
+void App::finishBrightnessEdit() {
+  if (!editBrightness_) return;
+  editBrightness_ = false;
+  if (settings_.ledBrightness != savedBrightness_) {
+    savedBrightness_ = settings_.ledBrightness;
+    storage_.saveLedBrightness(savedBrightness_);
+    log("LED brightness=" + std::to_string(savedBrightness_));
+  }
+  touch();
+}
+
 void App::onSettingsGesture(const Gesture& g, uint64_t nowMs) {
+  if (editBrightness_) {  // a tap or back ends the edit, not the settings
+    if (g.type == GestureType::Tap || isBack(g)) finishBrightnessEdit();
+    return;
+  }
   Screen back = paired() ? Screen::Picker : Screen::Pairing;
   if (isBack(g)) return setScreen(back);
   if (g.type != GestureType::Tap) return;
-  switch (settingsFocus_) {
-    case 0:
+  switch (settingsRow(settingsFocus_)) {
+    case SettingsRow::Wifi:
       portalRequested_ = true;
       log("PORTAL requested");
       setScreen(back);
       break;
-    case 1:
+    case SettingsRow::LedBrightness:
+      editBrightness_ = true;
+      editUntil_ = nowMs + cfg_.editMs;
+      touch();
+      break;
+    case SettingsRow::Forget:
       if (paired()) {
         wipeCredential("Pairing forgotten - also remove the device in TCGLense", nowMs);
       } else {
         setScreen(back);
       }
       break;
-    default:
+    case SettingsRow::Back:
       setScreen(back);
       break;
   }

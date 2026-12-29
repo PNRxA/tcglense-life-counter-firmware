@@ -2,6 +2,8 @@
 // touch gestures, the canvas and the screen renderer.
 #include <unity.h>
 
+#include <memory>
+
 #include <algorithm>
 #include <cmath>
 #include <tuple>
@@ -442,6 +444,151 @@ void test_wifi_setup_shows_firmware_version() {
   TEST_ASSERT_TRUE(a != b);
 }
 
+namespace {
+// The same app twice, with and without a firmware version.
+struct Pair {
+  FakeStorage st;
+  FakeRng rng;
+  std::unique_ptr<App> apps[2];
+  std::vector<uint16_t> buf[2];
+  Pair() {
+    for (int i = 0; i < 2; i++) {
+      AppConfig cfg;
+      cfg.firmware = i ? "0.2.1" : "";
+      cfg.ledRing = true;
+      apps[i].reset(new App(cfg, st, rng));
+      StoredSettings s;
+      s.server = "https://t.example";
+      apps[i]->begin(s, 0);
+      buf[i].resize(360 * 360);
+    }
+  }
+  template <class F>
+  void both(F f) {
+    for (auto& a : apps) f(*a);
+  }
+  void answer(const std::string& body, uint64_t now, Channel ch = Channel::Main) {
+    both([&](App& a) {
+      HttpRequest q;
+      uint32_t t;
+      TEST_ASSERT_TRUE(a.nextRequest(ch, now, q, t));
+      a.onResponse(ch, resp(200, body), now);
+    });
+  }
+  void gesture(GestureType type, uint64_t now, int y = 180) {
+    Gesture g;
+    g.type = type;
+    g.x = 180;
+    g.y = y;
+    both([&](App& a) { a.onGesture(g, now); });
+  }
+  void check(const char* what, Screen screen, uint64_t now, bool version = true) {
+    for (int i = 0; i < 2; i++) {
+      TEST_ASSERT_TRUE_MESSAGE(apps[i]->screen() == screen, what);
+      Canvas c(360, 360, buf[i].data());
+      renderApp(*apps[i], now, c);
+    }
+    if (!version) {
+      TEST_ASSERT_TRUE_MESSAGE(buf[0] == buf[1], what);
+      return;
+    }
+    // Only the version's own box differs, and it is empty without it: nothing
+    // else is drawn there.
+    int ink = 0;
+    for (int y = 0; y < 360; y++)
+      for (int x = 0; x < 360; x++) {
+        uint16_t without = buf[0][(size_t)y * 360 + x], with = buf[1][(size_t)y * 360 + x];
+        bool box = y >= 331 && y <= 341 && x >= 155 && x <= 205;
+        if (box) TEST_ASSERT_EQUAL_HEX16_MESSAGE(color::kBg, without, what);
+        else TEST_ASSERT_EQUAL_HEX16_MESSAGE(without, with, what);
+        ink += with != without;
+      }
+    TEST_ASSERT_TRUE_MESSAGE(ink > 20, what);
+  }
+};
+}  // namespace
+
+void test_version_on_every_screen_but_the_counters() {
+  Pair p;
+  p.check("connecting", Screen::WifiConnecting, 0);
+  p.both([](App& a) {
+    a.setPortalInfo("TCGLense-Life-ABCD", "abcdefghjk", "192.168.4.1");
+    a.setWifi(WifiState::Portal, 0);
+  });
+  p.check("setup", Screen::WifiSetup, 0);
+  p.both([](App& a) { a.serverRejected("bad URL", 0); });
+  p.check("setup, error and toast", Screen::WifiSetup, 0);
+  p.both([](App& a) { a.setWifi(WifiState::Up, 5000); });
+  p.check("getting a code", Screen::Pairing, 5000);
+  p.answer(pairJson(), 5000);
+  p.check("code", Screen::Pairing, 6000);
+  p.check("code expired", Screen::Pairing, 700000);
+  p.answer(approvedJson(), 10000);
+  p.check("games loading", Screen::Picker, 10000);
+  p.answer("{\"games\":[" + gameJson(42, "v", {40, 39}) + "]}", 10000);
+  p.check("games", Screen::Picker, 10000);
+  p.gesture(GestureType::LongPress, 10000);
+  p.check("settings", Screen::Settings, 10000);
+  p.both([](App& a) { a.onKnob(1, 10000); });
+  p.gesture(GestureType::Tap, 10000);
+  p.check("editing the brightness, toast", Screen::Settings, 10000);
+  p.check("editing the brightness, hint", Screen::Settings, 20000);
+  p.gesture(GestureType::LongPress, 10000);
+  p.gesture(GestureType::LongPress, 10000);
+  p.both([](App& a) { a.onKnob(1, 10000); });
+  p.gesture(GestureType::Tap, 10000);
+  p.check("new game, toast", Screen::NewGame, 10000);
+  p.check("new game, hint", Screen::NewGame, 20000);
+  p.gesture(GestureType::Tap, 10000, kFormRowY[3]);
+  p.check("starting", Screen::NewGame, 10000);
+  p.answer("{\"game\":" + gameJson(43, "v1", {40, 40, 40}) + "}", 10000);
+  p.check("counters", Screen::Game, 10000, false);
+  p.both([](App& a) {
+    a.onKnob(-3, 10000);
+    a.setWifi(WifiState::Connecting, 10000);
+    a.tick(11000);
+  });
+  p.check("counters, offline with unsent changes", Screen::Game, 11000, false);
+}
+
+void test_version_on_finished_and_long() {
+  for (int n = 1; n <= kMaxSeats; n++) {
+    Pair p;
+    p.both([](App& a) { a.setWifi(WifiState::Up, 0); });
+    p.answer(pairJson(), 0);
+    p.answer(approvedJson(), 6000);
+    p.answer("{\"games\":[" + gameJson(42, "v", std::vector<int>(n, 40)) + "]}", 6000);
+    p.gesture(GestureType::Tap, 6000);
+    p.check("counters", Screen::Game, 6000, false);
+    p.answer("{\"changed\":true,\"game\":" + gameJson(42, "v2", std::vector<int>(n, 40), "finished",
+                                     std::vector<std::string>(n, "draw")) + "}", 6000, Channel::Poll);
+    p.check("finished", Screen::Finished, 6000);
+  }
+  // The game screen before there are counters to draw.
+  Pair p;
+  p.both([](App& a) { a.setWifi(WifiState::Up, 0); });
+  p.answer(pairJson(), 0);
+  p.answer(approvedJson(), 6000);
+  p.answer("{\"games\":[" + gameJson(42, "v", {}) + "]}", 6000);
+  p.gesture(GestureType::Tap, 6000);
+  p.check("game without counters", Screen::Game, 6000);
+  // A long version is cut to the round screen, inside the status ring.
+  FakeStorage st;
+  FakeRng rng;
+  AppConfig cfg;
+  std::vector<uint16_t> a(360 * 360), b(360 * 360);
+  App plain(AppConfig(), st, rng);
+  cfg.firmware = std::string(60, 'W');
+  App wide(cfg, st, rng);
+  Canvas ca(360, 360, a.data()), cb(360, 360, b.data());
+  renderApp(plain, 0, ca);
+  renderApp(wide, 0, cb);
+  for (int y = 0; y < 360; y++)
+    for (int x = 0; x < 360; x++)
+      if ((x - 180) * (x - 180) + (y - 180) * (y - 180) > 175 * 175)
+        TEST_ASSERT_EQUAL_HEX16(a[(size_t)y * 360 + x], b[(size_t)y * 360 + x]);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_layout_regions_inside_circle);
@@ -459,5 +606,7 @@ int main(int, char**) {
   RUN_TEST(test_render_game_highlights_selected);
   RUN_TEST(test_render_every_screen);
   RUN_TEST(test_wifi_setup_shows_firmware_version);
+  RUN_TEST(test_version_on_every_screen_but_the_counters);
+  RUN_TEST(test_version_on_finished_and_long);
   return UNITY_END();
 }

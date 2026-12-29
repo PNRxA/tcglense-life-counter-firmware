@@ -15,6 +15,7 @@ class NvsStorage : public Storage {
   void saveCredential(const std::string& token, const std::string& server, long long deviceId,
                       const std::string& name) override;
   void clearCredential() override;
+  void saveLedBrightness(int percent) override;
   void wipe();  // factory reset of everything in our namespace
 };
 

@@ -26,10 +26,16 @@ struct Rig {
   std::vector<std::string> logs;
   App app;
   uint64_t now = 1000;
-  Rig(bool paired = true)
-      : app(AppConfig(), storage, rng, [this](const std::string& s) { logs.push_back(s); }) {
+  static AppConfig config(bool ring) {
+    AppConfig c;
+    c.ledRing = ring;
+    return c;
+  }
+  Rig(bool paired = true, bool ring = false, int led = 100)
+      : app(config(ring), storage, rng, [this](const std::string& s) { logs.push_back(s); }) {
     StoredSettings s;
     s.server = kServer;
+    s.ledBrightness = led;
     if (paired) {
       s.token = kToken;
       s.tokenServer = kServer;
@@ -548,6 +554,90 @@ void test_back_keeps_draining_and_settings() {
   TEST_ASSERT_EQUAL(1, r.storage.clears);
 }
 
+void test_led_brightness_setting() {
+  Rig r(true, true);
+  r.gesture(GestureType::LongPress);
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Settings);
+  r.app.onKnob(1, r.now);
+  TEST_ASSERT_TRUE(r.app.settingsRow(r.app.settingsFocus()) == SettingsRow::LedBrightness);
+  r.app.onKnob(-1, r.now);
+  r.app.onKnob(1, r.now);
+  TEST_ASSERT_EQUAL(100, r.app.ledBrightness());  // turning only moves the focus
+  r.tap(180, 180);
+  TEST_ASSERT_TRUE(r.app.editingBrightness());
+  // A detent that changes something moves the revision (the haptic click).
+  uint32_t rev = r.app.revision();
+  r.app.onKnob(1, r.now);
+  TEST_ASSERT_EQUAL_UINT32(rev, r.app.revision());
+  r.app.onKnob(-3, r.now);
+  TEST_ASSERT_TRUE(r.app.revision() != rev);
+  TEST_ASSERT_EQUAL(70, r.app.ledBrightness());  // live, for the preview
+  r.app.onKnob(-50, r.now);
+  TEST_ASSERT_EQUAL(0, r.app.ledBrightness());
+  rev = r.app.revision();
+  r.app.onKnob(-1, r.now);
+  TEST_ASSERT_EQUAL_UINT32(rev, r.app.revision());
+  r.app.onKnob(4, r.now);
+  r.tick(100);
+  TEST_ASSERT_EQUAL(0, r.storage.ledSaves);  // not per detent
+  r.tap(180, 180);
+  TEST_ASSERT_FALSE(r.app.editingBrightness());
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Settings);
+  TEST_ASSERT_EQUAL(1, r.storage.ledSaves);
+  TEST_ASSERT_EQUAL(40, r.storage.led);
+  // Back ends the edit first, then the settings. Unchanged: nothing to save.
+  r.tap(180, 180);
+  r.gesture(GestureType::SwipeRight);
+  TEST_ASSERT_FALSE(r.app.editingBrightness());
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Settings);
+  TEST_ASSERT_EQUAL(1, r.storage.ledSaves);
+  // The other rows still do their thing, and unpairing keeps the brightness.
+  r.app.onKnob(1, r.now);
+  r.tap(180, 180);
+  TEST_ASSERT_FALSE(r.app.paired());
+  TEST_ASSERT_EQUAL(40, r.app.ledBrightness());
+  TEST_ASSERT_EQUAL(1, r.storage.ledSaves);
+}
+
+void test_led_brightness_saved_however_it_ends() {
+  for (int how = 0; how < 4; how++) {
+    Rig r(true, true);
+    if (how == 2) TEST_ASSERT_TRUE(r.app.paired());
+    HttpRequest list;
+    if (how == 2) list = r.expect(Channel::Main, "GET", "/games?limit=12");
+    r.gesture(GestureType::LongPress);
+    r.app.onKnob(1, r.now);
+    r.tap(180, 180);
+    r.app.onKnob(-2, r.now);
+    if (how == 0) r.app.setWifi(WifiState::Portal, r.now);
+    if (how == 1) r.app.setServer("https://other.example", r.now);
+    if (how == 2) r.answer(Channel::Main, 401);
+    if (how == 3) {
+      r.tick(29000);
+      TEST_ASSERT_TRUE(r.app.editingBrightness());
+      r.tick(1000);  // left alone
+    }
+    r.tick(10);
+    std::string m = "way " + std::to_string(how);
+    TEST_ASSERT_FALSE_MESSAGE(r.app.editingBrightness(), m.c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(1, r.storage.ledSaves, m.c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(80, r.storage.led, m.c_str());
+  }
+}
+
+void test_led_brightness_loaded_and_hidden() {
+  const int cases[][2] = {{100, 100}, {0, 0}, {30, 30}, {-7, 0}, {2000, 100}, {47, 50}, {99, 100}};
+  for (auto& c : cases) TEST_ASSERT_EQUAL(c[1], Rig(true, true, c[0]).app.ledBrightness());
+  // No ring: no row.
+  Rig r(true, false);
+  TEST_ASSERT_EQUAL(3, r.app.settingsRows());
+  for (int i = 0; i < 3; i++) TEST_ASSERT_TRUE(r.app.settingsRow(i) != SettingsRow::LedBrightness);
+  TEST_ASSERT_TRUE(r.app.settingsRow(2) == SettingsRow::Back);
+  Rig q(true, true);
+  TEST_ASSERT_EQUAL(4, q.app.settingsRows());
+  TEST_ASSERT_TRUE(q.app.settingsRow(3) == SettingsRow::Back);
+}
+
 void test_step_life() {
   TEST_ASSERT_EQUAL(45, stepLife(40, 1));
   TEST_ASSERT_EQUAL(20, stepLife(40, -4));
@@ -580,6 +670,9 @@ int main(int, char**) {
   RUN_TEST(test_new_game_form_and_start_not_resent);
   RUN_TEST(test_start_429_is_retried);
   RUN_TEST(test_back_keeps_draining_and_settings);
+  RUN_TEST(test_led_brightness_setting);
+  RUN_TEST(test_led_brightness_saved_however_it_ends);
+  RUN_TEST(test_led_brightness_loaded_and_hidden);
   RUN_TEST(test_step_life);
   return UNITY_END();
 }

@@ -11,13 +11,14 @@ standings see no difference — and changes made in the app show up on the
 device within a moment.
 
 > [!WARNING]
-> **This firmware has never run on real hardware.** Nobody has flashed it
-> onto a JC3636K718C (or the Waveshare board) yet. It compiles for both
-> boards, its logic is covered by host-side unit tests, and the protocol has
+> **Little of this has been confirmed on real hardware.** On the Guition board
+> v0.2.1 starts, on USB-C and on battery, without the restart loop earlier
+> versions had; nothing else below has been recorded as checked, and nobody has
+> tried the Waveshare board. It compiles for both boards, its logic is covered by host-side unit tests, and the protocol has
 > been run end to end by a host build of the same core against a mock server
 > and a real TCGLense API (see [What has been tested](#what-has-been-tested)).
-> Everything that touches the hardware — the display init, colours,
-> orientation, touch axes, knob direction, backlight — is unverified. Work
+> The rest of what touches the hardware — the display init, colours,
+> orientation, touch axes, knob direction, backlight, LEDs — is unverified. Work
 > through the [first power-on checklist](#first-power-on-checklist) before
 > trusting it, and expect to adjust `src/board_pins.h`.
 
@@ -62,8 +63,12 @@ amplifier is switched off at boot).
    sent. See [the layouts](docs/layouts.png) for 1 to 12 seats.
 5. **Back.** A **long press (~0.8 s) or a left-to-right swipe** goes back
    (game → list, new game → list). On the game list (and the pairing screen)
-   a long press opens **Settings**: re-open the Wi-Fi/server setup portal,
-   forget the pairing, back.
+   a long press opens **Settings**: re-open the Wi-Fi/server setup portal, LED
+   brightness (boards with a ring), forget the pairing, back. To change the
+   brightness tap it, turn the knob (0–100 % in steps of 10, 0 is off) and tap
+   again.
+
+The firmware version is at the bottom of every screen except the life counters.
 
 The outer ring is the status light: green = in sync, amber = changes waiting
 to be sent or the server is being retried (`RETRYING`), red = offline
@@ -72,13 +77,26 @@ after 2 minutes without input and turns off after 10; the first touch or
 detent only wakes it.
 
 **Feel and light.** Each detent that changes something clicks, a tap ticks
-lightly, going back double-clicks and a finished game buzzes. On the game
-screen the LED ring glows in the selected seat's colour, brightening for a
-moment when life goes up and darkening when it goes down; every other LED
-turns red while offline or amber while retrying. Both follow the backlight
-and stay off during Wi-Fi setup. Build with `-DTCGD_HAPTICS=0` or
-`-DTCGD_LED_RING=0` to switch either off. The Waveshare build has vibration
-only.
+lightly, going back double-clicks and a finished game buzzes. Vibration
+follows the backlight. On the game screen the LED ring stays lit in the
+selected seat's colour at the brightness set in Settings, 100 % unless changed.
+It doesn't dim with the backlight and goes dark only when the backlight turns
+off. When that seat's life changes, on the counter or in the app, the whole
+ring blinks: dark, **red for down or green for up**, dark, then the seat's
+colour again. It holds the red or green while you keep turning, and never
+flashes more than three times a second. Every other LED turns red while
+offline or amber while retrying, except during a blink. While you change the
+brightness the ring previews it in seat 1's colour. The setting is saved when
+you finish (or leave it alone for 30 s) and outlasts unpairing. At 0 the
+warnings are off too; the screen still shows them. Vibration and LEDs stay off
+during Wi-Fi setup. Build with `-DTCGD_HAPTICS=0` or `-DTCGD_LED_RING=0` to
+switch either off. The Waveshare build has vibration only.
+
+100 % is a deliberate limit, not all the LEDs can do: each LED gets one colour
+channel's worth of power, so a pure colour runs at full duty and a mixed one
+shares it. For 13 LEDs that is at most ~273 mA by calculation; all channels on
+would be about three times that. The ring runs off the battery rail, whose
+capacity isn't documented. A lower brightness makes the battery last longer.
 
 ### Behaviour worth knowing
 
@@ -329,11 +347,9 @@ Waveshare is the JC3636K**5**18, **not** the K718: don't mix the pin maps.
   it; full-frame push speed at 40 MHz QSPI;
 - the CA bundle with ESP-IDF 5.5's `esp_crt_bundle` (same format as 4.4 by
   every source read, but never handshaken on the device);
-- that the reduced-power hotspot starts on battery (first setup without USB-C
-  was reported failing before that change; a brownout is suspected, not
-  measured);
 - LED ring: colour order, count, 3.3 V data against a battery-rail supply (stray
-  flashes), and the current (at most ~79 mA by calculation);
+  flashes), and the current (at most ~273 mA by calculation at
+  100 % brightness), including whether the battery rail holds up;
 - vibration: strength and crispness (the motor's rated voltage and resonant
   frequency are not documented);
 - the captive portal on iOS/Android; Wi-Fi reconnect behaviour;
@@ -424,15 +440,16 @@ Exactly what ran, on 2026-12-29 (Linux host, PlatformIO 6.2.0; the live API run 
 
 | What | How | Result |
 |---|---|---|
-| Host unit tests | `pio test -e native` — 6 Unity suites over `lib/tcgd_core`: protocol + URLs + backoff, the per-seat sync engine, the App state machine (every status the contract names, both channels, offline, pairing), layout/hit-test for 1..12 seats + knob + gestures + renderer + seat colours, vibration + LED ring logic, when the setup hotspot opens and closes and which requests it answers | **76/76 pass** |
-| Firmware compiles | `pio run -e jc3636k718c -e ws-knob-18` on `platformio/espressif32@8.0.0` (arduino-esp32 3.3.12), GFX Library for Arduino 1.7.0, WiFiManager 2.0.17, ArduinoJson 7.2.1 | **both build**, no warnings in this repo's code. `jc3636k718c`: RAM 52,448 B (16.0 % of 320 KB), flash 1,472,634 B (22.5 % of the 6.25 MB app slot); `ws-knob-18`: the same RAM, flash 1,472,274 B. `-t merged` writes a 1.56 MB full image |
-| Simulator vs mock server | `python3 -m unittest tools/test_tools.py` — 13 scenarios: pairing (incl. rate-limited and expired codes), start + coalesced write, long poll of an app-side change, a lost response retried byte for byte and answered `duplicate`, 503 backoff, finish (both the poll-first and the `409` path), delete, revoke → re-pair, token reuse + picking a listed game, offline replay composing with an app-side change, rendering | **13/13 pass** |
+| Host unit tests | `pio test -e native` — 6 Unity suites over `lib/tcgd_core`: protocol + URLs + backoff, the per-seat sync engine, the App state machine (every status the contract names, both channels, offline, pairing), layout/hit-test for 1..12 seats + knob + gestures + renderer + seat colours, vibration + LED ring logic (including the flash-rate limit), the LED brightness setting, the version on every screen, when the setup hotspot opens and closes and which requests it answers | **88/88 pass** |
+| Firmware compiles | `pio run -e jc3636k718c -e ws-knob-18` on `platformio/espressif32@8.0.0` (arduino-esp32 3.3.12), GFX Library for Arduino 1.7.0, WiFiManager 2.0.17, ArduinoJson 7.2.1 | **both build**, no warnings in this repo's code. `jc3636k718c`: RAM 52,496 B (16.0 % of 320 KB), flash 1,477,310 B (22.5 % of the 6.25 MB app slot); `ws-knob-18`: the same RAM, flash 1,476,958 B. `-t merged` writes a 1.56 MB full image |
+| Simulator vs mock server | `python3 -m unittest tools/test_tools.py` — 14 scenarios: pairing (incl. rate-limited and expired codes), start + coalesced write, long poll of an app-side change, a lost response retried byte for byte and answered `duplicate`, 503 backoff, finish (both the poll-first and the `409` path), delete, revoke → re-pair, token reuse + picking a listed game, LED brightness kept across unpairing and a restart, offline replay composing with an app-side change, rendering | **14/14 pass** |
 | Simulator vs the real TCGLense API | `tools/live_e2e.py` against the API built from `PNRxA/tcglense` branch `feat/life-counter-device` at commit `86c2eed` (SQLite, `SEED_DUMMY_DATA=true`, `LIFE_DEVICES_ENABLED=true`, port 18080), signed in as the seeded account | **13/13 steps pass**: pair (code + QR URL, preview, approve, token), the app shows the device online, start a 4-seat Commander game, a −3 turn lands as one `adjust` event, a lost answer is resent with the same `change_id` and answered `duplicate: true` (applied once), an app-side change reaches the device through the long poll in ~0.04 s, device and app deltas compose after an offline spell, a finish seen by the poll drops the buffered change, a write meeting a finished game gets `409 game_finished` → dropped → re-read → results, rematch, delete → back to the list, a game started in the app is listed and opened, unpair → `401` → token wiped → new code |
 | Flash script | `python3 -m unittest tools/test_flash.py` — `scripts/flash.sh --dry-run` paths, checksums, port detection, image-kind checks, constants vs the real build's `flash_args.json` | **14/14 pass** (never run against a device) |
 | CI | `.github/workflows/build.yml` runs all of the above except the live API run | see the Actions tab |
 
-What none of that covers: **anything on the device.** The display, touch,
-knob, backlight, Wi-Fi portal, NVS and HTTPS code in `src/` has only been
+What none of that covers: **anything on the device.** Apart from
+v0.2.1's start-up on the Guition board, the display, touch, knob, backlight,
+LED, vibration, Wi-Fi portal, NVS and HTTPS code in `src/` has only been
 compiled. The simulator speaks plain `http://`; the TLS path (CA bundle,
 `WiFiClientSecure`) has never made a handshake. The simulator drives the App
 with synthetic gestures, not a touch panel.
@@ -494,11 +511,14 @@ Do these in order with `pio device monitor` open (USB CDC, 115200).
 15. **Vibration.** The log says `vibration driver ok`, and detents feel crisp.
     Weak or buzzy: try open-loop drive (DRV2605L register 0x1D, bit 0).
 16. **LED ring.** It matches the selected seat's colour (red and green swapped:
-    colour order), all LEDs light, none flash at random, and it is dark during
-    Wi-Fi setup.
+    colour order), all LEDs light, none flash at random, it stays as bright
+    when the screen dims, and it is dark during Wi-Fi setup. Life down blinks
+    red and up green, also on seat 1 (orange-red) and seat 7 (green). Settings →
+    *LED brightness* previews as you turn and survives a restart. Feel whether
+    the ring or the case gets warm after an hour at 100 %.
 17. **On battery.** Unplug USB-C and do the first-time setup (flash the full
-    image to get back to it), then spin the knob fast with the ring lit: no
-    restarts. After a restart caused by a sagging supply the screen says
+    image to get back to it), then spin the knob fast with the ring at 100 %:
+    no restarts. If there are, try a lower LED brightness. After a restart caused by a sagging supply the screen says
     "Restarted: low voltage".
 
 Please report what you find (and fix this README and `src/board_pins.h`) so
@@ -513,7 +533,7 @@ the assumptions above become facts.
 | "Getting a pairing code…" forever, `RETRYING` | The server URL (Settings shows it) or the server lacks `LIFE_DEVICES_ENABLED=true` (the routes then 404). |
 | Pairing code rejected in TCGLense | Codes expire after 10 minutes — tap the screen once the countdown says expired for a new one. A printer's pairing page doesn't take life-counter codes. |
 | "This device was removed - pair it again" | The device was unpaired in TCGLense, or the password was reset. Approve the new code. |
-| First-time setup won't start on battery | If the screen says "Restarted: low voltage", the battery can't hold up the radio: charge it, or do the first setup on USB-C. Later boots with saved Wi-Fi need less. |
+| Restarts over and over during first-time setup or on battery | Update to v0.2.1 or later: earlier versions could crash when both network tasks started at once (`No free interrupt inputs for AES interrupt` in the log). The fix was confirmed on the Guition board, on USB-C and on battery. If the screen says "Restarted: low voltage", the supply really did sag: charge the battery, plug in USB-C or lower the LED brightness. |
 | TLS errors in the log | A self-hosted HTTPS server needs a certificate from a public CA (Let's Encrypt is fine). Use `http://` on a LAN otherwise. |
 | Want to start over | Settings → *Forget pairing* (also remove the device in TCGLense), Settings → *Wi-Fi & server*, or flash the full image (wipes NVS). |
 
