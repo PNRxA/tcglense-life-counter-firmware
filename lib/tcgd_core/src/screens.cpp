@@ -209,7 +209,7 @@ void finished(const App& app, Canvas& c) {
     const DevicePlayer& p = g.players[i];
     int y = top + i * rowH + rowH / 2;
     int hw = halfWidthAt(y, 24);
-    c.drawText(kCx - hw, y, fitText(p.name, hw, scale), scale, color::kText, Align::Left);
+    c.drawText(kCx - hw, y, fitText(p.name, hw, scale), scale, seatColors(p.position).text, Align::Left);
     c.drawText(kCx + hw / 3, y, std::to_string(p.life), scale, color::kText, Align::Right);
     c.drawText(kCx + hw, y, resultWord(p.result), scale, resultColor(p.result), Align::Right);
   }
@@ -233,8 +233,12 @@ void renderGame(const DeviceGame& g, const int* lives, const int* pending, int s
   static RegionMap map;
   if (!map.builtFor(n) || c.width() != kScreenW || c.height() != kScreenH) map.build(l, c.width(), c.height(), kRegionGap);
   uint16_t colors[kMaxSeats];
-  for (int i = 0; i < n; i++) colors[i] = i == selected ? color::kSeatSelected : color::kSeat;
-  map.paint(c, colors);
+  for (int i = 0; i < n; i++) {
+    const SeatColors& sc = seatColors(g.players[i].position);
+    colors[i] = i == selected ? sc.selected : sc.dim;
+  }
+  // With one seat there is nothing to tell the selection from.
+  map.paint(c, colors, n > 1 ? selected : -1, color::kSeatOutline);
   for (int i = 0; i < n; i++) {
     const SeatRegion& r = l.regions[i];
     bool sel = i == selected;
@@ -246,18 +250,21 @@ void renderGame(const DeviceGame& g, const int* lives, const int* pending, int s
     if (r.nameScale > 0) {
       int maxW = n <= 2 ? 220 : (int)(2 * (r.rOut - r.rIn) * 0.55f);
       c.drawText((int)r.labelX, (int)r.nameY, fitText(g.players[i].name, maxW, r.nameScale), r.nameScale,
-                 sel ? color::kText : color::kDim);
+                 sel ? color::kText : color::kSeatName);
     }
     if (pending[i] != 0 && l.centerR == 0) {
       // 1-2 seats: the running delta sits above the total.
       int y = (int)(r.labelY - digitHeight(scale) / 2.0f - 14);
-      c.drawText((int)r.labelX, y, signedStr(pending[i]), 2, color::kWarn);
+      std::string d = signedStr(pending[i]);
+      c.fillPill((int)r.labelX, y, textWidth(d.size(), 2) + 20, 22, color::kCenter);  // amber needs a dark ground
+      c.drawText((int)r.labelX, y, d, 2, color::kWarn);
     }
   }
   if (l.centerR > 0) {
     c.fillCircle(l.cx, l.cy, l.centerR - kRegionGap, color::kCenter);
     if (selected >= 0 && selected < n) {
-      c.drawText(kCx, kCy - 34, fitText(g.players[selected].name, (int)(1.6f * l.centerR), 1), 1, color::kAccent);
+      c.drawText(kCx, kCy - 34, fitText(g.players[selected].name, (int)(1.6f * l.centerR), 1), 1,
+                 seatColors(g.players[selected].position).text);
       std::string life = std::to_string(lives[selected]);
       int scale = life.size() <= 2 ? 6 : (life.size() == 3 ? 4 : 3);
       c.drawText(kCx, kCy + 4, life, scale, color::kText);

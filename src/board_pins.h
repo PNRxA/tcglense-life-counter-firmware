@@ -42,9 +42,17 @@
 #define PIN_KNOB_CCW 2
 #define KNOB_INVERT 0
 
-// Present on the board, deliberately unused by this firmware: WS2812 ring (GPIO0,
-// also BOOT strap), I2S DAC 3/45/42, amp enable 46, PDM mic 4/5, microSD,
-// DRV2605L haptic (I2C 0x5A on the touch bus), battery ADC GPIO6.
+// LED ring: WS2812, colour order GRB, supplied from the battery rail. GPIO0 is
+// also the BOOT strap/button: read at reset only, so driving it later is fine.
+// ML's schematic shows 12 LEDs, EH and LM drive 13; one too many is harmless.
+#define PIN_LED_RING 0
+#define LED_RING_COUNT 13
+
+// Vibration: DRV2605L + LRA motor on the touch I2C bus (ML: answered on hardware).
+#define HAPTIC_I2C_ADDR 0x5A
+
+// Present on the board, deliberately unused by this firmware: I2S DAC 3/45/42,
+// amp enable 46, PDM mic 4/5, microSD, battery ADC GPIO6.
 #define PIN_AMP_ENABLE 46      // driven LOW at boot: speaker amp off
 
 #elif defined(BOARD_WS_KNOB_18)
@@ -79,6 +87,10 @@
 #define PIN_KNOB_CW 8          // VR: clockwise = 8, counter-clockwise = 7
 #define PIN_KNOB_CCW 7
 #define KNOB_INVERT 0
+
+// Vibration: the same chip on the touch bus (hardware explorer: tested, LRA).
+// No LED ring in any source; GPIO0 is the audio DAC's enable here, not LEDs.
+#define HAPTIC_I2C_ADDR 0x5A
 
 #define PIN_AMP_ENABLE -1      // audio belongs to the second MCU (ESP32-U4WDH) on this board
 

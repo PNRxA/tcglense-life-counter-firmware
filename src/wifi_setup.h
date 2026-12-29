@@ -3,6 +3,7 @@
 #pragma once
 #include <WiFiManager.h>
 
+#include <atomic>
 #include <string>
 
 namespace tcgd {
@@ -24,6 +25,10 @@ class WifiSetup {
   std::string ssid() const;
 
  private:
+  // Low transmit power while the setup hotspot is up, the driver's own maximum
+  // otherwise. The radio must be started (WiFi.mode() has returned).
+  void setPortalPower(bool low);
+  void startPortal();
   WiFiManager wm_;
   WiFiManagerParameter* server_ = nullptr;
   std::string apSsid_, apPassword_;
@@ -33,6 +38,8 @@ class WifiSetup {
   uint32_t portalSince_ = 0;
   uint32_t disconnectedSince_ = 0;
   bool wasConnected_ = false;
+  std::atomic<bool> lowPower_{false};
+  int8_t fullPower_ = 0;  // 0.25 dBm, read from the driver before first lowering it
 };
 
 }  // namespace tcgd

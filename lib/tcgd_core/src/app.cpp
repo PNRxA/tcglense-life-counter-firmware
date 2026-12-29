@@ -742,7 +742,8 @@ void App::onKnob(int steps, uint64_t nowMs) {
       }
       break;
     }
-    case Screen::NewGame:
+    case Screen::NewGame: {
+      NewGameForm before = form_;
       switch (form_.focus) {
         case NewGameForm::Players: form_.players = std::max(1, std::min(kMaxSeats, form_.players + steps)); break;
         case NewGameForm::Life: form_.life = stepLife(form_.life, steps); break;
@@ -751,8 +752,9 @@ void App::onKnob(int steps, uint64_t nowMs) {
           break;
         default: break;
       }
-      touch();
+      if (form_.players != before.players || form_.life != before.life || form_.formatIndex != before.formatIndex) touch();
       break;
+    }
     case Screen::Game: {
       GameSync* s = syncFor(openGameId_);
       if (s && s->turn(selected_, steps, nowMs)) touch();

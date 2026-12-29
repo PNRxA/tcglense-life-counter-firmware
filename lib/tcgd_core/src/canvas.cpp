@@ -129,22 +129,28 @@ void RegionMap::build(const Layout& l, int w, int h, float pad) {
   seats_ = l.seats;
   w_ = w;
   h_ = h;
-  idx_.assign((size_t)w * h, 255);
+  idx_.assign((size_t)w * h, kNone);
   for (int y = 0; y < h; y++) {
     for (int x = 0; x < w; x++) {
       float px = x + 0.5f, py = y + 0.5f;
       int i = hitTest(l, px, py);  // O(1): radius + angle
-      if (i >= 0 && insideRegion(l, l.regions[i], px, py, pad)) idx_[(size_t)y * w + x] = (uint8_t)i;
+      if (i < 0 || !insideRegion(l, l.regions[i], px, py, pad)) continue;
+      bool edge = !insideRegion(l, l.regions[i], px, py, pad + kOutline);
+      idx_[(size_t)y * w + x] = (uint8_t)(i | (edge ? kEdge : 0));
     }
   }
 }
 
-void RegionMap::paint(Canvas& c, const uint16_t* colors) const {
+void RegionMap::paint(Canvas& c, const uint16_t* colors, int outlined, uint16_t outline) const {
   uint16_t* p = c.data();
   size_t n = idx_.size();
   if ((size_t)c.width() * c.height() != n) return;
-  for (size_t i = 0; i < n; i++)
-    if (idx_[i] != 255) p[i] = colors[idx_[i]];
+  for (size_t i = 0; i < n; i++) {
+    uint8_t v = idx_[i];
+    if (v == kNone) continue;
+    int region = v & ~kEdge;
+    p[i] = (v & kEdge) && region == outlined ? outline : colors[region];
+  }
 }
 
 bool makeQr(const std::string& text, std::vector<uint8_t>& out) {
