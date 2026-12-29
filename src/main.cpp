@@ -249,10 +249,9 @@ void pollBattery(uint64_t now) {
   g_app->setBattery(s);
 }
 
-// The motor and the LED ring. Both stay off until the device has been online
-// once and whenever the setup hotspot is open: that is when the radio draws
-// the most, and they run off the same battery. That holds for an offline game
-// too, so one played before the first connection is silent and dark.
+// The motor and the LED ring. ringInput() says when both stay off: until the
+// device has been online once and while the setup hotspot is open, except in an
+// offline game and the settings.
 void feedback(uint64_t now) {
   HapticEffect effect;
   RingInput in;

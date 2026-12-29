@@ -106,7 +106,7 @@ void test_led_color_limits() {
   TEST_ASSERT_EQUAL(0, sum(ledColor(0, kLedFull)));
   TEST_ASSERT_EQUAL(0, ledLevel(0));
   TEST_ASSERT_EQUAL(12, ledLevel(5));
-  TEST_ASSERT_EQUAL(63, ledLevel(kLedBrightnessDefault));
+  TEST_ASSERT_EQUAL(38, ledLevel(kLedBrightnessDefault));
   TEST_ASSERT_EQUAL(255, ledLevel(100));
   TEST_ASSERT_EQUAL(0, ledLevel(-5));
   TEST_ASSERT_EQUAL(255, ledLevel(900));
@@ -114,12 +114,12 @@ void test_led_color_limits() {
   TEST_ASSERT_TRUE(ledColor(rgb565(255, 0, 0), kLedFull) == (LedColor{255, 0, 0}));
   // The documented worst case for the Guition board's 13 LEDs.
   TEST_ASSERT_EQUAL(273, ringMilliamps(13, kLedFull));
-  TEST_ASSERT_EQUAL(78, ringMilliamps(13, ledLevel(kLedBrightnessDefault)));
+  TEST_ASSERT_EQUAL(52, ringMilliamps(13, ledLevel(kLedBrightnessDefault)));
 }
 
 void test_led_seat_colors_distinct() {
   // At full scale, by default and at the lowest setting no two seats look the same.
-  for (int percent : {5, 25, 100}) {
+  for (int percent : {5, kLedBrightnessDefault, 100}) {
     int level = ledLevel(percent), least = 1000;
     for (int a = 0; a < kMaxSeats; a++)
       for (int b = 0; b < a; b++) {
@@ -190,7 +190,7 @@ void test_ring_steady() {
 
 void test_ring_dims_with_the_screen() {
   // {setting, level on, level dimmed}
-  const int levels[][3] = {{0, 0, 0}, {5, 12, 12}, {10, 25, 12}, {25, 63, 15}, {50, 127, 31}, {100, 255, 63}};
+  const int levels[][3] = {{0, 0, 0}, {5, 12, 12}, {10, 25, 12}, {15, 38, 12}, {25, 63, 15}, {50, 127, 31}, {100, 255, 63}};
   Ring r;
   uint64_t t = 0;
   for (auto& l : levels) {
@@ -378,7 +378,6 @@ void test_ring_input_offline_game() {
   app.begin(s, 0);
   RingInput in = ringInput(app, kOn, 0);
   TEST_ASSERT_FALSE(in.allowed);  // never been online
-  TEST_ASSERT_TRUE(in.offline);
   app.setWifi(WifiState::Up, 0);
   app.setWifi(WifiState::Connecting, 0);
   TEST_ASSERT_TRUE(ringInput(app, kOn, 0).offline);
@@ -428,9 +427,120 @@ void test_ring_input_offline_game() {
   }
   TEST_ASSERT_EQUAL(0, app.offlineGame().selected());
   all(t, kOn, ledColor(kSeatPalette[0].selected, ledLevel(40)));
-  // Off while the hotspot is up, offline game or not.
-  app.setWifi(WifiState::Portal, 200);
-  TEST_ASSERT_FALSE(ringInput(app, kOn, 200).allowed);
+  // The hotspot makes no difference, until the game is left.
+  app.setWifi(WifiState::Portal, t);
+  all(t, kOn, ledColor(kSeatPalette[0].selected, ledLevel(40)));
+  tap.type = GestureType::SwipeRight;
+  app.onGesture(tap, t);
+  TEST_ASSERT_TRUE(app.screen() == Screen::WifiSetup);
+  TEST_ASSERT_FALSE(ringInput(app, kOn, t).allowed);  // silent too
+  all(t, kOn, kOff);
+}
+
+// Never online: the setup and connecting screens are silent and dark, a local
+// game and the settings are not, and nothing warns.
+void test_feedback_before_the_first_wifi() {
+  for (WifiState wifi : {WifiState::Connecting, WifiState::Portal}) {
+    FakeStorage st;
+    FakeRng rng;
+    AppConfig cfg;
+    cfg.ledRing = true;
+    App app(cfg, st, rng);
+    StoredSettings s;
+    s.server = "https://t.example";
+    app.begin(s, 0);
+    app.setWifi(wifi, 0);
+    HapticLogic motor;
+    RingLogic ring;
+    LedColor px[13];
+    uint64_t t = 0;
+    // As main.cpp does it: the input, then what it feels and looks like.
+    auto expect = [&](HapticEffect effect, const LedColor& want) {
+      RingInput in = ringInput(app, kOn, t);
+      TEST_ASSERT_FALSE(in.offline || in.retrying);
+      TEST_ASSERT_TRUE(effect == motor.update(in.allowed, kOn, app.screen(), t));
+      ring.update(in, t, px, 13);
+      for (const LedColor& p : px) TEST_ASSERT_TRUE(p == want);
+    };
+    auto send = [&](GestureType type, int y = 180) {
+      t += 1000;
+      Gesture g;
+      g.type = type;
+      g.x = 180;
+      g.y = y;
+      uint32_t rev = app.revision();
+      app.onGesture(g, t);
+      motor.onGesture(g, app.revision() != rev);
+    };
+    auto turn = [&](int steps) {
+      t += 1000;
+      uint32_t rev = app.revision();
+      app.onKnob(steps, t);
+      motor.onKnob(app.revision() != rev);
+    };
+    const LedColor seat = ledColor(kSeatPalette[0].selected, ledLevel(kLedBrightnessDefault));
+    expect(HapticEffect::None, kOff);
+    send(GestureType::Tap, kOfflineButtonY);
+    expect(HapticEffect::Tap, kOff);  // the form: no seat yet
+    turn(-1);
+    expect(HapticEffect::Detent, kOff);
+    send(GestureType::Tap, kOfflineFormRowY[2]);
+    TEST_ASSERT_TRUE(app.screen() == Screen::OfflineGame);
+    expect(HapticEffect::Tap, seat);
+    turn(-1);
+    expect(HapticEffect::Detent, kOff);  // the flash's gap, then red
+    t += RingLogic::kGapMs;
+    expect(HapticEffect::None, ledColor(rgb565(255, 0, 0), ledLevel(kLedBrightnessDefault)));
+    send(GestureType::SwipeRight);
+    expect(HapticEffect::None, kOff);  // back on the silent screen
+    if (wifi != WifiState::Portal) continue;
+    send(GestureType::LongPress);
+    TEST_ASSERT_TRUE(app.screen() == Screen::Settings);
+    expect(HapticEffect::Back, kOff);
+    turn(4);
+    expect(HapticEffect::Detent, kOff);
+    send(GestureType::Tap);
+    expect(HapticEffect::Tap, seat);  // the preview, in seat 1's colour
+    turn(3);
+    expect(HapticEffect::Detent, ledColor(kSeatPalette[0].selected, ledLevel(kLedBrightnessDefault + 15)));
+    send(GestureType::Tap);
+    expect(HapticEffect::Tap, kOff);
+    // The hotspot closes without a Wi-Fi: still no warning.
+    app.setWifi(WifiState::Connecting, t);
+    t += 1000;
+    expect(HapticEffect::None, kOff);
+    // Once online a lost Wi-Fi does warn, in the settings too, but not over the hotspot.
+    app.setWifi(WifiState::Up, t);
+    app.setWifi(WifiState::Connecting, t);
+    TEST_ASSERT_TRUE(app.screen() == Screen::Settings && ringInput(app, kOn, t).offline);
+    app.setWifi(WifiState::Portal, t);
+    send(GestureType::LongPress);
+    TEST_ASSERT_TRUE(app.screen() == Screen::Settings);
+    expect(HapticEffect::Back, kOff);
+  }
+}
+
+// The server doesn't answer, then the hotspot opens: no amber in the settings.
+void test_ring_no_retry_warning_over_the_hotspot() {
+  FakeStorage st;
+  FakeRng rng;
+  App app(AppConfig(), st, rng);
+  StoredSettings s;
+  s.server = "https://t.example";
+  app.begin(s, 0);
+  app.setWifi(WifiState::Up, 0);
+  HttpRequest q;
+  uint32_t timeout;
+  TEST_ASSERT_TRUE(app.nextRequest(Channel::Main, 0, q, timeout));
+  app.onResponse(Channel::Main, resp(503), 0);
+  TEST_ASSERT_TRUE(ringInput(app, kOn, 0).retrying);
+  app.setWifi(WifiState::Portal, 0);
+  Gesture hold;
+  hold.type = GestureType::LongPress;
+  app.onGesture(hold, 0);
+  RingInput in = ringInput(app, kOn, 0);
+  TEST_ASSERT_TRUE(app.screen() == Screen::Settings && in.allowed);
+  TEST_ASSERT_FALSE(in.offline || in.retrying);
 }
 
 void test_ring_input_brightness_edit() {
@@ -469,7 +579,7 @@ void test_ring_input_brightness_edit() {
 
 void test_backlight_level() {
   TEST_ASSERT_EQUAL(1023, backlightLevel(kOn, 100, 1023, 120));
-  TEST_ASSERT_EQUAL(818, backlightLevel(kOn, kScreenBrightnessDefault, 1023, 120));
+  TEST_ASSERT_EQUAL(255, backlightLevel(kOn, kScreenBrightnessDefault, 1023, 120));
   TEST_ASSERT_EQUAL(120, backlightLevel(ScreenPower::Dim, kScreenBrightnessDefault, 1023, 120));
   int last = 0;
   for (int p = kScreenBrightnessMin; p <= 100; p += kBrightnessStep) {
@@ -528,6 +638,8 @@ int main(int, char**) {
   RUN_TEST(test_ring_warnings);
   RUN_TEST(test_ring_preview);
   RUN_TEST(test_ring_input_offline_game);
+  RUN_TEST(test_feedback_before_the_first_wifi);
+  RUN_TEST(test_ring_no_retry_warning_over_the_hotspot);
   RUN_TEST(test_ring_input_brightness_edit);
   RUN_TEST(test_backlight_level);
   RUN_TEST(test_screen_power);

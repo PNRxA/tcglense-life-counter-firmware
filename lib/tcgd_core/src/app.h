@@ -139,7 +139,7 @@ class App {
   // The settings screen asked for the Wi-Fi/server portal.
   bool takePortalRequest();
   // The setup screen can be left on the device (there is a saved Wi-Fi to go
-  // back to), and the user did.
+  // back to), and the user did. If it can't, holding it opens the settings.
   void setPortalClosable(bool closable);
   bool portalClosable() const { return portalClosable_; }
   bool takePortalCloseRequest();
@@ -271,6 +271,8 @@ class App {
   void onOfflineGesture(const Gesture& g, uint64_t nowMs);
   int& setting(SettingsRow r);
   void finishEdit();
+  void openSettings();
+  void leaveSettings();
 
   AppConfig cfg_;
   Storage& storage_;
@@ -312,6 +314,9 @@ class App {
   NewGameForm form_;
   StartRequest start_;
   int settingsFocus_ = 0;
+  // The settings, opened from the setup screen: they cover it, and stay when the
+  // hotspot closes. Not screen_: a hotspot that opens by itself covers that.
+  bool setupSettings_ = false;
   std::optional<SettingsRow> editing_;  // the knob changes this row's setting(), not saved yet
   int editFrom_ = 0;                    // its value before, as in flash
   uint64_t editUntil_ = 0;

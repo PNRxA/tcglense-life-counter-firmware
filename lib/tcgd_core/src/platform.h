@@ -37,9 +37,9 @@ class Transport {
   virtual HttpResponse send(const HttpRequest& req, uint32_t timeoutMs) = 0;
 };
 
-constexpr int kLedBrightnessDefault = 25;     // percent
-constexpr int kScreenBrightnessDefault = 80;  // percent
-constexpr int kDimAfterDefault = 30;          // seconds
+constexpr int kLedBrightnessDefault = 15;     // percent
+constexpr int kScreenBrightnessDefault = 25;  // percent
+constexpr int kDimAfterDefault = 15;          // seconds
 constexpr int kScreenOffDefault = 600;        // seconds
 
 // What lives in flash. Wi-Fi credentials are kept by the Wi-Fi stack itself.

@@ -542,6 +542,37 @@ void test_render_offline_screens() {
   TEST_ASSERT_TRUE(countIn(50, 170, 310, 270, color::kBad) > 5000);
 }
 
+// What holding the setup screen does is on it, whole and with room around it, also
+// under the "NO WI-FI" label. The settings it opens are drawn over the hotspot.
+void test_setup_screen_hold_hint() {
+  FakeStorage st;
+  FakeRng rng;
+  App app(AppConfig(), st, rng);
+  StoredSettings s;
+  s.server = "https://t.example";
+  app.begin(s, 0);
+  app.setPortalInfo("TCGLense-Life-ABCD", "abcdefghjk", "192.168.4.1");
+  app.setWifi(WifiState::Portal, 0);
+  Canvas c(360, 360, g_buf.data());
+  for (bool closable : {false, true}) {
+    app.setPortalClosable(closable);
+    std::vector<uint16_t> want(360 * 360, color::kBg);
+    Canvas ref(360, 360, want.data());
+    ref.drawText(180, 44, closable ? "Hold: back" : "Hold: settings", 1, color::kDim, Align::Center);
+    renderApp(app, 0, c);
+    for (int y = 34; y <= 56; y++)
+      for (int x = 100; x < 260; x++) TEST_ASSERT_EQUAL_HEX16(want[(size_t)y * 360 + x], c.at(x, y));
+  }
+  app.setPortalClosable(false);
+  Gesture hold;
+  hold.type = GestureType::LongPress;
+  app.onGesture(hold, 0);
+  TEST_ASSERT_TRUE(app.screen() == Screen::Settings);
+  renderApp(app, 0, c);
+  TEST_ASSERT_TRUE(countIn(60, 92, 300, 118, color::kSeatSelected) > 4000);  // the first row
+  TEST_ASSERT_EQUAL_HEX16(color::kBad, c.at(180 - 40, 24));                 // "NO WI-FI"
+}
+
 void test_wifi_setup_shows_firmware_version() {
   auto renderFor = [](const std::string& ver, const std::string& serverErr) {
     FakeStorage st;
@@ -947,8 +978,13 @@ void test_battery_clear_on_every_screen() {
   r.clearAll("connecting");
   r.both([](App& a) { a.setPortalInfo("TCGLense-Life-ABCD", "abcdefghjk", "192.168.4.1"); });
   r.setWifi(WifiState::Portal);
-  r.both([](App& a) { a.setPortalClosable(true); });
   r.clearAll("setup");
+  r.act(GestureType::LongPress);
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Settings);
+  r.clearAll("settings over the hotspot");
+  r.act(GestureType::LongPress);
+  r.both([](App& a) { a.setPortalClosable(true); });
+  r.clearAll("setup, closable");
   r.setWifi(WifiState::Up);
   r.clearAll("pairing, no code");
   r.answer(pairJson(), r.now);
@@ -1256,6 +1292,7 @@ int main(int, char**) {
   RUN_TEST(test_offline_button_is_clear);
   RUN_TEST(test_offline_label_is_clear_of_the_seats);
   RUN_TEST(test_render_offline_screens);
+  RUN_TEST(test_setup_screen_hold_hint);
   RUN_TEST(test_wifi_setup_shows_firmware_version);
   RUN_TEST(test_version_on_every_screen_but_the_counters);
   RUN_TEST(test_version_on_the_local_game_screens);

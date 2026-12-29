@@ -264,6 +264,16 @@ void test_overlay_gestures_never_reach_the_portal() {
   r.on(Screen::WifiSetup);
   r.back(GestureType::LongPress);
   TEST_ASSERT_TRUE(r.app.takePortalCloseRequest());
+  // Nor the settings, which are behind a hold when there is no Wi-Fi to go back to.
+  r.app.setPortalClosable(false);
+  r.button();
+  r.tap();
+  r.back(GestureType::LongPress);
+  r.on(Screen::WifiSetup);
+  r.back(GestureType::LongPress);
+  r.on(Screen::Settings);
+  r.tap(180, kOfflineButtonY);  // no button here: the focused row's tap
+  r.on(Screen::WifiSetup);
 }
 
 void test_from_the_picker() {
@@ -720,7 +730,7 @@ void test_brightness_and_game_are_kept_side_by_side() {
   a.on(Screen::Settings);
   a.knob(4);
   a.tap();
-  a.knob(-3);
+  a.knob(-1);
   TEST_ASSERT_TRUE(a.app.editing(SettingsRow::LedBrightness));
   // The hotspot opens, and the game is resumed before the edit was finished.
   a.app.setWifi(WifiState::Portal, a.now);
