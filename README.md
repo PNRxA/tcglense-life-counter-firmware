@@ -177,7 +177,8 @@ ring runs off the battery rail, whose capacity isn't documented. A lower brightn
 - **Saving power.** What the counter cuts back while nothing happens (none of
   it has been measured yet):
   - The processor runs at 80 instead of 240 MHz from 3 s after the last touch or
-    turn, except in Wi-Fi setup and while connecting.
+    turn, except in Wi-Fi setup, while connecting (unless a local game is open)
+    and for 10 s after Wi-Fi comes up.
   - After 30 s without input the Wi-Fi modem sleeps longer between beacons, so a
     change made in the app can show up to about 0.3 s later. Input ends that.
   - When the backlight goes off the panel sleeps too. Waking it takes a moment
