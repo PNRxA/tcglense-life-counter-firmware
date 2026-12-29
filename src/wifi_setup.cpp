@@ -69,7 +69,20 @@ bool WifiSetup::readSaved() {
   return saved_;
 }
 
+// With the radio off the status is whatever the last event left behind.
+bool WifiSetup::connected() { return (WiFi.getMode() & WIFI_STA) && WiFi.status() == WL_CONNECTED; }
+
+void WifiSetup::startStation() {
+  // Switching the radio off uninitialised the driver. Starting it again without
+  // persistence would keep a Wi-Fi saved later in RAM only, and WiFiManager
+  // leaves that off after a join.
+  WiFi.persistent(true);
+  WiFi.setAutoReconnect(true);
+  if (!WiFi.mode(WIFI_STA)) log_w("Wi-Fi station didn't start");
+}
+
 void WifiSetup::startPortal() {
+  if (WiFi.getMode() == WIFI_OFF) startStation();  // resting: the power can only be set on a started radio
   setPortalPower(true);  // before the hotspot's first beacon
   wm_.startConfigPortal(apSsid_.c_str(), apPassword_.c_str());
 }
@@ -143,7 +156,7 @@ bool WifiSetup::process() {
   // to setConnectTimeout()), so the outcome is known here.
   PortalPolicy::Input in;
   in.active = wm_.getConfigPortalActive();
-  in.up = WiFi.status() == WL_CONNECTED;
+  in.up = connected();
   in.saved = in.up || readSaved();
   in.save = save_;
   in.offlineGame = offlineGame_;
@@ -159,12 +172,18 @@ bool WifiSetup::process() {
   if (a.close) wm_.stopConfigPortal();
   if (a.open) startPortal();
   setPortalPower(policy_.isOpen());  // full again once closed; low again after a failed join
-  if (a.reconnect) {
-    WiFi.mode(WIFI_STA);
+  StationRest::Action r = rest_.update({in.offlineGame, policy_.isOpen(), in.saved, in.up}, nowMs());
+  if (r == StationRest::Action::Stop) {
+    log_i("local game without Wi-Fi: radio off for a while");
+    WiFi.setAutoReconnect(false);  // no reconnect from the event task while the driver goes away
+    stopStation();
+  }
+  if (a.reconnect || r == StationRest::Action::Start) {
+    startStation();
     WiFi.begin();
   }
   canClose_ = policy_.isOpen() && in.saved;
-  return WiFi.status() == WL_CONNECTED;
+  return connected();
 }
 
 bool WifiSetup::takePortalOpened() {
