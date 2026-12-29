@@ -46,7 +46,7 @@ class HapticLogic {
   }
   void onGesture(const Gesture& g, bool changed);
 
-  // Call every loop. allowed = false (setup portal, still booting) keeps the
+  // Call every loop. allowed = false (see ringInput()) keeps the
   // motor off and forgets what was due. Returns the effect to play now.
   HapticEffect update(bool allowed, ScreenPower power, Screen screen, uint64_t nowMs);
 
@@ -94,7 +94,7 @@ constexpr int ringMilliamps(int leds, int levelSum) { return (leds * levelSum * 
 LedColor ledColor(uint16_t rgb565Color, int levelSum);
 
 struct RingInput {
-  bool allowed = false;  // false: setup portal, or still booting -> all off
+  bool allowed = false;  // false: setting up (see ringInput()) -> all off
   ScreenPower power = ScreenPower::On;  // the ring dims and goes dark with the screen
   int brightness = 100;                 // the setting, 0..100 %
   bool preview = false;                 // the setting is being changed: show previewColor
@@ -107,10 +107,12 @@ struct RingInput {
   int life = 0;  // the total shown for that seat
 };
 
-// What the ring has to show for the App's current state. `allowed`: off until
-// the device has been online once and while the setup hotspot is open - then
-// the radio draws the most, off the same battery. That includes an offline game,
-// which otherwise has the ring of any game, minus the warnings.
+// What the ring has to show for the App's current state. `allowed`: silent
+// and dark until the device has been online once and while the setup hotspot is
+// open, except in an offline game (the ring of any game, minus the warnings) and
+// in the settings. Those should be no harder on the battery than usual: the
+// hotspot transmits at reduced power, and once online the motor and the ring run
+// next to full-power Wi-Fi anyway.
 RingInput ringInput(const App& app, ScreenPower power, uint64_t nowMs);
 
 // What the ring shows. Steadily the selected seat's colour; without Wi-Fi (red)

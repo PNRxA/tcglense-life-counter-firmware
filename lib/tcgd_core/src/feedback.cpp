@@ -63,7 +63,8 @@ LedColor ledColor(uint16_t c, int levelSum) {
 
 RingInput ringInput(const App& app, ScreenPower power, uint64_t nowMs) {
   RingInput in;
-  in.allowed = app.everOnline() && app.wifi() != WifiState::Portal;
+  bool online = app.everOnline() && app.wifi() != WifiState::Portal;  // or was, and is looking for it
+  in.allowed = online || app.offlineOpen() || app.screen() == Screen::Settings;
   in.power = power;
   in.brightness = app.ledBrightness();
   if (app.offlineOpen()) {
@@ -79,8 +80,9 @@ RingInput ringInput(const App& app, ScreenPower power, uint64_t nowMs) {
   }
   in.preview = app.editing(SettingsRow::LedBrightness);
   in.previewColor = seatColors(0).selected;  // no seat is selected in the settings
-  in.offline = app.wifi() != WifiState::Up;
-  in.retrying = app.backingOff(nowMs);
+  // Being set up, no Wi-Fi is no trouble either.
+  in.offline = online && app.wifi() != WifiState::Up;
+  in.retrying = online && app.backingOff(nowMs);
   const GameSync* s = app.screen() == Screen::Game ? app.openSync() : nullptr;
   int seat = s && s->hasGame() ? app.selectedSeatIndex() : -1;
   if (seat >= 0) {

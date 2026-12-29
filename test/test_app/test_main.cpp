@@ -36,7 +36,7 @@ struct Rig {
   }
   Rig(bool paired = true, bool ring = false, int led = kLedBrightnessDefault,
       int screen = kScreenBrightnessDefault, int dim = kDimAfterDefault,
-      int off = kScreenOffDefault)
+      int off = kScreenOffDefault, WifiState wifi = WifiState::Up)
       : app(config(ring), storage, rng, [this](const std::string& s) {
           logs.push_back(s);
           if (s.compare(0, 12, "UNAUTHORIZED") == 0) clearsAtUnauthorized = storage.clears;
@@ -54,7 +54,7 @@ struct Rig {
       s.deviceName = "Kitchen table";
     }
     app.begin(s, now);
-    app.setWifi(WifiState::Up, now);
+    app.setWifi(wifi, now);
   }
   bool next(Channel ch, HttpRequest& r) {
     uint32_t t;
@@ -860,7 +860,8 @@ void test_back_keeps_draining_and_settings() {
   // there is a saved Wi-Fi to go back to.
   r.app.setWifi(WifiState::Portal, r.now);
   TEST_ASSERT_TRUE(r.app.screen() == Screen::WifiSetup);
-  r.gesture(GestureType::LongPress);
+  r.gesture(GestureType::SwipeRight);
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::WifiSetup);
   TEST_ASSERT_FALSE(r.app.takePortalCloseRequest());
   r.app.setPortalClosable(true);
   r.gesture(GestureType::LongPress);
@@ -874,6 +875,130 @@ void test_back_keeps_draining_and_settings() {
   r.tap(180, 220);
   TEST_ASSERT_FALSE(r.app.paired());
   TEST_ASSERT_EQUAL(1, r.storage.clears);
+}
+
+// Wi-Fi was never set up: holding the setup screen opens the settings.
+void test_settings_from_the_setup_screen() {
+  struct Fresh : Rig {
+    Fresh()
+        : Rig(false, true, kLedBrightnessDefault, kScreenBrightnessDefault, kDimAfterDefault, kScreenOffDefault,
+              WifiState::Portal) {}
+    void on(Screen want, const std::string& m) {
+      TEST_ASSERT_EQUAL_STRING_MESSAGE(screenName(want), screenName(app.screen()), m.c_str());
+    }
+    void open() {
+      on(Screen::WifiSetup, "before the hold");
+      uint32_t rev = app.revision();
+      gesture(GestureType::LongPress);
+      on(Screen::Settings, "hold");
+      TEST_ASSERT_TRUE(app.revision() != rev);
+      TEST_ASSERT_EQUAL(0, app.settingsFocus());
+    }
+  };
+  const std::string kOther = "https://other.example";
+  // Every way out, with the hotspot still open, closed again, and Wi-Fi up.
+  for (WifiState wifi : {WifiState::Portal, WifiState::Connecting, WifiState::Up})
+    for (int how = 0; how < 6; how++) {
+      std::string m = "wifi " + std::to_string((int)wifi) + ", way " + std::to_string(how);
+      Fresh r;
+      r.open();
+      r.app.onKnob(3, r.now);
+      r.app.setWifi(wifi, r.now);
+      r.tick(100);
+      r.on(Screen::Settings, m);
+      TEST_ASSERT_EQUAL(3, r.app.settingsFocus());
+      if (wifi == WifiState::Up) r.expect(Channel::Main, "POST", "/pair");  // goes on underneath
+      uint32_t rev = r.app.revision();
+      if (how == 0) r.gesture(GestureType::LongPress);
+      if (how == 1) r.gesture(GestureType::SwipeRight);
+      if (how >= 2 && how <= 4) {
+        r.app.onKnob(-9, r.now);
+        r.app.onKnob(how == 2 ? 0 : how == 3 ? 5 : 6, r.now);  // Wi-Fi & server, Forget pairing, Back
+        rev = r.app.revision();
+        r.tap(180, 180);
+      }
+      if (how == 5) r.app.setServer(kOther, r.now);
+      TEST_ASSERT_TRUE_MESSAGE(r.app.revision() != rev, m.c_str());
+      r.on(wifi == WifiState::Portal       ? Screen::WifiSetup
+           : wifi == WifiState::Connecting ? Screen::WifiConnecting
+                                           : Screen::Pairing, m);
+      // The hotspot that is open already isn't asked for again.
+      TEST_ASSERT_EQUAL_MESSAGE(how == 2 && wifi != WifiState::Portal, r.app.takePortalRequest(), m.c_str());
+      TEST_ASSERT_FALSE(r.app.takePortalCloseRequest());
+      r.app.setWifi(WifiState::Up, r.now);
+      r.on(Screen::Pairing, m);
+    }
+  // An edit is saved however it ends; the hotspot closing doesn't end it.
+  for (int how = 0; how < 4; how++) {
+    std::string m = "way " + std::to_string(how);
+    Fresh r;
+    r.open();
+    r.app.onKnob(4, r.now);
+    r.tap(180, 180);
+    TEST_ASSERT_TRUE(r.app.editing(SettingsRow::LedBrightness));
+    r.app.onKnob(3, r.now);
+    if (how == 0) r.app.setWifi(WifiState::Up, r.now);
+    r.tick(100);
+    TEST_ASSERT_TRUE(r.app.editing());
+    if (how == 0) r.tap(180, 180);
+    if (how == 1) r.gesture(GestureType::LongPress);
+    if (how == 2) r.tick(30000);
+    if (how == 3) r.app.setServer(kOther, r.now);
+    r.tick(10);
+    TEST_ASSERT_FALSE_MESSAGE(r.app.editing(), m.c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(1, r.storage.ledSaves, m.c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(40, r.storage.led, m.c_str());
+    r.on(how == 3 ? Screen::WifiSetup : Screen::Settings, m);
+  }
+  // A hotspot that opens later, by itself, shows as over any other settings.
+  Fresh r;
+  r.open();
+  r.app.setWifi(WifiState::Up, r.now);
+  r.app.setWifi(WifiState::Connecting, r.now);
+  r.on(Screen::Settings, "Wi-Fi lost again");
+  r.app.setWifi(WifiState::Portal, r.now);
+  r.on(Screen::WifiSetup, "opened by itself");
+  // With a Wi-Fi to go back to the hold leaves instead.
+  r.app.setPortalClosable(true);
+  r.gesture(GestureType::LongPress);
+  r.on(Screen::WifiSetup, "closable");
+  TEST_ASSERT_TRUE(r.app.takePortalCloseRequest());
+}
+
+// Paired, but without a Wi-Fi to go back to.
+void test_setup_settings_when_paired() {
+  Rig r;
+  r.expect(Channel::Main, "GET", "/games?limit=12");
+  auto open = [&]() {
+    r.app.setWifi(WifiState::Portal, r.now);
+    r.gesture(GestureType::LongPress);
+    TEST_ASSERT_TRUE(r.app.screen() == Screen::Settings);
+  };
+  open();
+  r.app.setWifi(WifiState::Up, r.now);
+  r.gesture(GestureType::SwipeRight);
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Picker);
+  open();
+  r.app.setWifi(WifiState::Up, r.now);
+  r.answer(Channel::Main, 401);
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Pairing);
+  Rig f;
+  f.app.setWifi(WifiState::Portal, f.now);
+  f.gesture(GestureType::LongPress);
+  f.app.onKnob(4, f.now);
+  f.tap(180, 180);
+  TEST_ASSERT_FALSE(f.app.paired());
+  TEST_ASSERT_TRUE(f.app.screen() == Screen::WifiSetup);
+  // Over the ordinary settings: both are left at once.
+  Rig s;
+  s.gesture(GestureType::LongPress);
+  s.app.setWifi(WifiState::Portal, s.now);
+  TEST_ASSERT_TRUE(s.app.screen() == Screen::WifiSetup);
+  s.gesture(GestureType::LongPress);
+  s.gesture(GestureType::LongPress);
+  TEST_ASSERT_TRUE(s.app.screen() == Screen::WifiSetup);
+  s.app.setWifi(WifiState::Up, s.now);
+  TEST_ASSERT_TRUE(s.app.screen() == Screen::Picker);
 }
 
 void test_led_brightness_setting() {
@@ -941,7 +1066,10 @@ void test_settings_saved_however_it_ends() {
     r.app.onKnob(-1, r.now);
     if (how == 3) r.tick(20000);
     r.app.onKnob(-1, r.now);  // each detent restarts the timeout
-    if (how == 0) r.app.setWifi(WifiState::Portal, r.now);
+    if (how == 0) {
+      r.app.setWifi(WifiState::Portal, r.now);
+      TEST_ASSERT_TRUE(r.app.screen() == Screen::WifiSetup);
+    }
     if (how == 1) r.app.setServer("https://other.example", r.now);
     if (how == 2) r.answer(Channel::Main, 401);
     if (how == 3) {
@@ -1117,6 +1245,8 @@ int main(int, char**) {
   RUN_TEST(test_new_game_form_and_start_not_resent);
   RUN_TEST(test_start_429_is_retried);
   RUN_TEST(test_back_keeps_draining_and_settings);
+  RUN_TEST(test_settings_from_the_setup_screen);
+  RUN_TEST(test_setup_settings_when_paired);
   RUN_TEST(test_led_brightness_setting);
   RUN_TEST(test_settings_saved_however_it_ends);
   RUN_TEST(test_screen_delay_settings);

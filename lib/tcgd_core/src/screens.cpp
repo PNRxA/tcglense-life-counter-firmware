@@ -138,7 +138,7 @@ void offlineButton(Canvas& c) {
 }
 
 void wifiSetup(const App& app, Canvas& c) {
-  if (app.portalClosable()) text(c, 44, "Hold: back", 1, color::kDim);
+  text(c, 44, app.portalClosable() ? "Hold: back" : "Hold: settings", 1, color::kDim);
   text(c, 70, "Wi-Fi setup", 2, color::kAccent);
   text(c, 110, "Join this Wi-Fi:", 1, color::kDim);
   text(c, 135, app.portalSsid().empty() ? std::string("(starting...)") : app.portalSsid(), 2, color::kText);

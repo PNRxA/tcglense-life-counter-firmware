@@ -100,6 +100,7 @@ bool App::paired() const {
 
 Screen App::screen() const {
   if (offlineOpen_) return offlineScreen_;
+  if (setupSettings_) return Screen::Settings;
   if (wifi_ == WifiState::Portal) return Screen::WifiSetup;
   if (!everOnline_) return Screen::WifiConnecting;
   if (!paired() && screen_ != Screen::Settings) return Screen::Pairing;
@@ -141,6 +142,7 @@ void App::begin(const StoredSettings& s, uint64_t nowMs) {
   settings_.dimAfter = validChoice(kDimAfterChoices, settings_.dimAfter, kDimAfterDefault);
   settings_.screenOff = validChoice(kScreenOffChoices, settings_.screenOff, kScreenOffDefault);
   editing_.reset();
+  setupSettings_ = false;
   screen_ = paired() ? Screen::Picker : Screen::Pairing;
   listStale_ = true;
   if (!s.offlineGame.empty()) {
@@ -187,6 +189,7 @@ void App::setServer(const std::string& url, uint64_t nowMs) {
   } else {
     log("SERVER url=" + url + " paired=true");
   }
+  setupSettings_ = false;
   screen_ = paired() ? Screen::Picker : Screen::Pairing;
   listStale_ = true;
   toast("Server: " + url, nowMs);
@@ -197,6 +200,7 @@ void App::setWifi(WifiState st, uint64_t nowMs) {
   WifiState prev = wifi_;
   wifi_ = st;
   if (st != WifiState::Portal) serverError_.clear();
+  else setupSettings_ = false;  // a new one covers the settings
   if (st == WifiState::Up) {
     everOnline_ = true;
     // Back online: try at once (the backoff counters keep their history).
@@ -330,6 +334,7 @@ void App::wipeCredential(const std::string& why, uint64_t nowMs) {
   setGames({});
   gamesLoaded_ = false;
   start_ = StartRequest();
+  setupSettings_ = false;
   screen_ = Screen::Pairing;
   gate_[0] = gate_[1] = nowMs;
   toast(why, nowMs);
@@ -899,6 +904,7 @@ void App::onGesture(const Gesture& g, uint64_t nowMs) {
   switch (screen()) {
     case Screen::WifiSetup:
       if (isBack(g) && portalClosable_) portalCloseRequested_ = true;
+      else if (g.type == GestureType::LongPress) openSettings();
       break;
     case Screen::WifiConnecting:
       if (g.type == GestureType::LongPress) {
@@ -908,8 +914,7 @@ void App::onGesture(const Gesture& g, uint64_t nowMs) {
       break;
     case Screen::Pairing:
       if (g.type == GestureType::LongPress) {
-        settingsFocus_ = 0;
-        setScreen(Screen::Settings);
+        openSettings();
       } else if (g.type == GestureType::Tap && pairing_.active && pairSecondsLeft(nowMs) == 0) {
         // The user asks for a fresh code once ours has run out locally.
         log("PAIR_ABANDONED");
@@ -927,11 +932,7 @@ void App::onGesture(const Gesture& g, uint64_t nowMs) {
 }
 
 void App::onPickerGesture(const Gesture& g, uint64_t nowMs) {
-  if (g.type == GestureType::LongPress) {
-    settingsFocus_ = 0;
-    setScreen(Screen::Settings);
-    return;
-  }
+  if (g.type == GestureType::LongPress) return openSettings();
   if (g.type == GestureType::SwipeUp) return onKnob(1, nowMs);
   if (g.type == GestureType::SwipeDown) return onKnob(-1, nowMs);
   if (g.type != GestureType::Tap) return;
@@ -1027,19 +1028,33 @@ void App::finishEdit() {
   touch();
 }
 
+void App::openSettings() {
+  settingsFocus_ = 0;
+  if (screen() == Screen::WifiSetup) setupSettings_ = true;
+  else screen_ = Screen::Settings;
+  touch();
+}
+
+void App::leaveSettings() {
+  setupSettings_ = false;
+  if (screen_ == Screen::Settings) screen_ = paired() ? Screen::Picker : Screen::Pairing;
+  touch();
+}
+
 void App::onSettingsGesture(const Gesture& g, uint64_t nowMs) {
   if (editing_) {  // a tap or back ends the edit, not the settings
     if (g.type == GestureType::Tap || isBack(g)) finishEdit();
     return;
   }
-  Screen back = paired() ? Screen::Picker : Screen::Pairing;
-  if (isBack(g)) return setScreen(back);
+  if (isBack(g)) return leaveSettings();
   if (g.type != GestureType::Tap) return;
   switch (settingsRow(settingsFocus_)) {
     case SettingsRow::Wifi:
-      portalRequested_ = true;
-      log("PORTAL requested");
-      setScreen(back);
+      if (wifi_ != WifiState::Portal) {  // else it is open already, underneath
+        portalRequested_ = true;
+        log("PORTAL requested");
+      }
+      leaveSettings();
       break;
     case SettingsRow::ScreenBrightness:
     case SettingsRow::DimAfter:
@@ -1054,11 +1069,11 @@ void App::onSettingsGesture(const Gesture& g, uint64_t nowMs) {
       if (paired()) {
         wipeCredential("Pairing forgotten - also remove the device in TCGLense", nowMs);
       } else {
-        setScreen(back);
+        leaveSettings();
       }
       break;
     case SettingsRow::Back:
-      setScreen(back);
+      leaveSettings();
       break;
   }
 }

@@ -343,6 +343,20 @@ class EndToEnd(unittest.TestCase):
         with open(self.state_file) as f:
             self.assertEqual(json.load(f), {"offline_game": "1;20;1;20,14"})
 
+    def test_settings_before_any_wifi(self):
+        s = simdriver.Sim("http://127.0.0.1:1", self.state_file, args=("--wifi", "portal"))
+        self.addCleanup(s.close)
+        for c in ("expect-screen wifi-setup", "long", "expect-screen settings", "knob 1", "tap 180 180", "knob -4",
+                  "tap 180 180"):
+            s.cmd(c)
+        s.next_line("SCREEN brightness=60", 5)
+        for c in ("back", "expect-screen wifi-setup", "long", "wifi up", "expect-screen settings", "back",
+                  "expect-screen pairing"):
+            s.cmd(c)
+        s.close()
+        with open(self.state_file) as f:
+            self.assertEqual(json.load(f), {"screen_brightness": 60})
+
     def test_render_and_layouts(self):
         m, s, gid = self.paired_in_game(players=12)
         out = os.path.join(self._td.name, "game.png")
