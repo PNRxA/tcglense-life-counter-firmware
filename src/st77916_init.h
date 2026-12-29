@@ -2,7 +2,7 @@
 // JC3636K718_knob_EN, scr_st77916.h), transcribed into Arduino_GFX batch format
 // from MichalZaniewicz/esphome-guition-jc3636k718c-va base/core.yaml @ b08ac9b
 // (MIT). Ends with COLMOD 0x55 (RGB565), INVON, SLPOUT, 120 ms, DISPON.
-// Never verified on hardware by this project - see README.
+// Never verified on hardware by this project - see docs/hardware.md.
 #pragma once
 #include <Arduino_GFX_Library.h>
 static const uint8_t jc3636k718_init_operations[] = {

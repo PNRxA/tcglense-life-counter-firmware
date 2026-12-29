@@ -2,7 +2,7 @@
 // build flag (platformio.ini does): -DBOARD_JC3636K718C or -DBOARD_WS_KNOB_18.
 //
 // Nothing here has been checked on a real board by this project. Sources and
-// confidence for every line are in the README ("Hardware"); the short tags
+// confidence for every line are in docs/hardware.md; the short tags
 // below are the ones used there.
 #pragma once
 
