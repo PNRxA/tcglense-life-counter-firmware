@@ -20,6 +20,9 @@ class PortalPolicy {
     bool up = false;      // Wi-Fi (station) is connected
     bool saved = false;   // there is a saved Wi-Fi to go back to
     Save save = Save::None;
+    // An offline game is on screen: a failing Wi-Fi doesn't open the portal
+    // over it, and gets its full time again afterwards.
+    bool offlineGame = false;
   };
   struct Action {
     bool open = false;

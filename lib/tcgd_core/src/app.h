@@ -1,6 +1,6 @@
 // The life counter's whole behaviour as one pure state machine: pairing,
 // the game list, starting a game, the game screen (knob -> buffered deltas),
-// the long poll, and every error path of the device contract.
+// the long poll, every error path of the device contract, and the offline game.
 //
 // It never does I/O itself. The platform layer (src/ on the device,
 // tools/sim/ on the host):
@@ -24,6 +24,7 @@
 #include "game_sync.h"
 #include "input.h"
 #include "layout.h"
+#include "offline_game.h"
 #include "platform.h"
 #include "protocol.h"
 
@@ -42,8 +43,15 @@ enum class Screen {
   Game,            // every seat's total; tap a seat, turn the knob
   Finished,        // a finished game's results
   Settings,        // Wi-Fi setup / forget pairing / back
+  // The offline game's own screens: an overlay over whichever is underneath.
+  OfflineMenu,     // a game is saved: resume it / start another / back
+  OfflineNew,      // players / starting life, then Start
+  OfflineReplace,  // starting would delete the saved game: keep / replace
+  OfflineGame,     // the game screen, on the counter alone
 };
 const char* screenName(Screen s);
+// Has the "Offline game" button (layout.h: offlineButtonAt()).
+bool hasOfflineButton(Screen s);
 
 struct AppConfig {
   std::string model = "jc3636k718c";  // reported at /pair (<= 40 chars)
@@ -54,6 +62,11 @@ struct AppConfig {
   uint32_t minWriteSpacingMs = 250;  // <= ~4 writes a second in all
   uint32_t mainTimeoutMs = 15000;
   uint32_t pollTimeoutMs = 40000;  // > the 25 s wait
+  // Saving the offline game (flash wears): this long after the last turn, or
+  // during continuous turning this long after the first; a failed save waits.
+  uint32_t offlineSaveQuietMs = 2000;
+  uint32_t offlineSaveMaxMs = 10000;
+  uint32_t offlineSaveRetryMs = 30000;
 };
 
 // The New-game form.
@@ -62,6 +75,14 @@ struct NewGameForm {
   int players = 4;
   int life = 40;
   int formatIndex = 1;  // into kFormats
+  int focus = Players;
+};
+
+// The new offline game's form: no format, nothing would use it.
+struct OfflineForm {
+  enum Field { Players = 0, Life = 1, Start = 2 };
+  int players = 4;
+  int life = 40;
   int focus = Players;
 };
 extern const char* const kFormats[];  // "" (none), "Commander", "Standard", "Brawl"
@@ -136,7 +157,9 @@ class App {
   // Picker
   const std::vector<DeviceGame>& games() const { return games_; }
   bool gamesLoaded() const { return gamesLoaded_; }
-  int pickerFocus() const { return pickerFocus_; }  // == games().size() -> "New game"
+  // games().size() -> "New game", one more -> "Offline game" (both there before the list is).
+  int pickerFocus() const { return pickerFocus_; }
+  int pickerItems() const { return (int)games_.size() + 2; }
   bool starting() const { return start_.pending || start_.inFlight; }
 
   // New game form
@@ -153,6 +176,15 @@ class App {
   int selectedSeatIndex() const;
   const Layout& layout() const { return layout_; }
   bool finishedFocusRematch() const { return finishedRematch_; }
+
+  // Offline game. Open: one of its screens covers the others, and stays whatever
+  // Wi-Fi, the pairing or the server do meanwhile.
+  bool offlineOpen() const { return offlineOpen_; }
+  const OfflineGame& offlineGame() const { return offline_; }
+  const OfflineForm& offlineForm() const { return offlineForm_; }
+  int offlineMenuFocus() const { return offlineMenuFocus_; }
+  static constexpr int kOfflineMenuItems = 3;  // Resume, New game, Back
+  bool offlineReplaceFocused() const { return offlineReplaceFocus_; }  // false: "Keep"
 
   // Status line
   bool backingOff(uint64_t nowMs) const;  // the server is unreachable / erroring
@@ -206,6 +238,14 @@ class App {
   void onFinishedGesture(const Gesture& g, uint64_t nowMs);
   void onSettingsGesture(const Gesture& g, uint64_t nowMs);
   bool pollWanted() const;
+  void setGames(std::vector<DeviceGame> list);
+  void openOffline(uint64_t nowMs);
+  void closeOffline(uint64_t nowMs);
+  void showOffline(Screen s);
+  void startOffline(uint64_t nowMs);
+  void saveOffline(uint64_t nowMs, bool retry = false);
+  void onOfflineKnob(int steps, uint64_t nowMs);
+  void onOfflineGesture(const Gesture& g, uint64_t nowMs);
 
   AppConfig cfg_;
   Storage& storage_;
@@ -254,6 +294,18 @@ class App {
   Layout layout_;
   int layoutSeats_ = 0;
   bool finishedRematch_ = false;
+
+  OfflineGame offline_;
+  bool offlineOpen_ = false;
+  Screen offlineScreen_ = Screen::OfflineMenu;
+  OfflineForm offlineForm_;
+  int offlineMenuFocus_ = 0;
+  bool offlineReplaceFocus_ = false;
+  std::string offlineSaved_;      // as in flash
+  bool offlineUnsaved_ = false;   // turned (or a save failed) since the last save
+  uint64_t offlineFirstTurnMs_ = 0, offlineLastTurnMs_ = 0;
+  uint64_t offlineRetryAtMs_ = 0;  // after a failed save: not before this
+
   uint64_t lastSecond_ = 0;
   std::string noMessage_;
 };

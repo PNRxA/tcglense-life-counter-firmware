@@ -23,10 +23,10 @@ def build_sim():
 
 
 class Sim:
-    def __init__(self, server, state_file, echo=False):
+    def __init__(self, server, state_file, echo=False, args=()):
         self.echo = echo
         self.p = subprocess.Popen([SIM, "--server", server, "--state-file", state_file, "--stdin", "--quiet",
-                                   "--keep-going"],
+                                   "--keep-going", *args],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   text=True, bufsize=1)
         self.lines = []  # every stdout line, in order

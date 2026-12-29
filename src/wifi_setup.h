@@ -25,6 +25,8 @@ class WifiSetup {
   // On demand; carried out by the next process().
   void openPortal() { policy_.requestOpen(); }
   void closePortal() { policy_.requestClose(); }
+  // An offline game is on screen: see PortalPolicy::Input.
+  void setOfflineGame(bool open) { offlineGame_ = open; }
   // The portal is open and there is a saved Wi-Fi to go back to.
   bool canClosePortal() const { return canClose_; }
   void eraseWifi();      // forget the saved network (factory reset)
@@ -46,6 +48,7 @@ class WifiSetup {
   PortalPolicy policy_{{WIFI_RETRY_BEFORE_PORTAL_MS, WIFI_PORTAL_TIMEOUT_S * 1000ULL}};
   PortalPolicy::Save save_ = PortalPolicy::Save::None;  // what the form was just used for
   bool canClose_ = false;
+  bool offlineGame_ = false;
   bool saved_ = false, wasUp_ = false;
   std::atomic<bool> lowPower_{false};
   int8_t fullPower_ = 0;  // 0.25 dBm, read from the driver before first lowering it

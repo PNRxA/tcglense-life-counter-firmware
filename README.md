@@ -8,7 +8,8 @@ lists your tracked games (or starts one), shows every seat's life total and
 changes them with the knob. Every change lands in the same life-counter
 history the TCGLense app writes, so undo, play stats, deck records and league
 standings see no difference — and changes made in the app show up on the
-device within a moment.
+device within a moment. Without Wi-Fi or an account it still keeps score, as an
+[offline game](#how-it-works) that stays on the counter.
 
 > [!WARNING]
 > **This firmware has never run on real hardware.** Nobody has flashed it
@@ -47,7 +48,7 @@ amplifier is switched off at boot).
    and approve. The device stores its token (with the server it belongs to)
    in flash.
 3. **Choose a game.** A wheel of the account's active games (name, seat
-   count, totals) plus **+ New game**. Turn the knob to scroll, tap to open.
+   count, totals) plus **+ New game** and **Offline game**. Turn the knob to scroll, tap to open.
    New game: *Players* (1–12), *Life* (1–9999; steps of 1 up to 10, then 5),
    *Format* (none / Commander / Standard / Brawl), then *Start*. The knob
    changes the highlighted field; tap a row to highlight it, tap **Start** to
@@ -64,10 +65,21 @@ amplifier is switched off at boot).
    (game → list, new game → list). On the game list (and the pairing screen)
    a long press opens **Settings**: re-open the Wi-Fi/server setup portal,
    forget the pairing, back.
+6. **Offline game.** Life totals without Wi-Fi, a server or an account. The
+   **Offline game** button is on the Wi-Fi setup, "Connecting…" and pairing
+   screens, so it works before the first setup and while the counter is still
+   connecting; on the game list it is the last item, also while the list
+   can't be loaded. Choose *Players* and *Life*, then *Start*. It plays like any
+   other game, with `OFFLINE GAME` at the top. A long press or a left-to-right
+   swipe leaves it and saves it. The counter keeps **one** offline game: with
+   one saved the button offers *Resume*, *New game* or *Back*, and starting
+   another first warns that it deletes the saved one (*Keep saved game* is the
+   default).
 
 The outer ring is the status light: green = in sync, amber = changes waiting
 to be sent or the server is being retried (`RETRYING`), red = offline
-(`OFFLINE`, plus an "N unsent" badge on the game screen). The backlight dims
+(`OFFLINE`, plus an "N unsent" badge on the game screen), grey = the offline
+game's screens, where the connection doesn't matter. The backlight dims
 after 2 minutes without input and turns off after 10; the first touch or
 detent only wakes it.
 
@@ -75,8 +87,10 @@ detent only wakes it.
 lightly, going back double-clicks and a finished game buzzes. On the game
 screen the LED ring glows in the selected seat's colour, brightening for a
 moment when life goes up and darkening when it goes down; every other LED
-turns red while offline or amber while retrying. Both follow the backlight
-and stay off during Wi-Fi setup. Build with `-DTCGD_HAPTICS=0` or
+turns red while offline or amber while retrying (not in an offline game). Both
+follow the backlight, and stay off until the counter has been online once since
+it started and while the setup hotspot is open, to spare the battery; an offline
+game played then is silent and dark too. Build with `-DTCGD_HAPTICS=0` or
 `-DTCGD_LED_RING=0` to switch either off. The Waveshare build has vibration
 only.
 
@@ -100,6 +114,20 @@ only.
 - **Leaving setup** (*Exit* or a long press) with a saved Wi-Fi that is failing
   goes back to trying it; the hotspot returns after 3 more minutes without a
   connection. With no Wi-Fi saved the hotspot always stays available.
+- **An offline game is never uploaded** and can't be turned into a tracked one.
+  It is saved in flash when it starts, when it is left, and about 2 s after the
+  last turn (every 10 s during continuous turning), so a power cut loses a few
+  seconds at most. It survives restarts, forgetting the pairing and changing the
+  server; only starting another one, or erasing the flash, removes it. Saved
+  data that can't be read counts as no saved game.
+- **While an offline game is open** (its menu and form included) the rest goes
+  on underneath: Wi-Fi connects, a pairing code already shown can be approved,
+  and buffered changes to tracked games are sent. The game list isn't refreshed,
+  no new pairing code is requested, and other players' changes to a tracked game
+  show up after leaving. A saved Wi-Fi that keeps failing doesn't open the setup
+  hotspot over the game; it gets its 3 minutes again afterwards. The hotspot of
+  the first setup stays open, so a phone can finish it meanwhile (the counter
+  doesn't respond for some seconds while it joins the chosen Wi-Fi).
 - **Knob turns are coalesced per seat.** Turns accumulate; ~700 ms after the
   last detent on a seat (or after 2.5 s of continuous turning, or when the
   run would pass ±1000) the run is frozen into one change with a fresh
@@ -345,7 +373,7 @@ Everything that isn't hardware glue lives in `lib/tcgd_core` as plain C++ and
 is unit-tested on the host:
 
 ```sh
-pio test -e native                              # Unity tests: protocol, sync, app, layout, input, rendering
+pio test -e native                              # Unity tests: protocol, sync, app, offline game, layout, input, rendering
 python3 -m unittest tools/test_tools.py -v      # lifesim vs the mock server, end to end (builds lifesim)
 python3 -m unittest tools/test_flash.py -v      # scripts/flash.sh in --dry-run
 ```
@@ -368,8 +396,8 @@ python3 tools/contact_sheet.py out/layouts docs/layouts.png
 ```
 
 It prints the user code and verification URL as `PAIR code=… url=…` (approve
-it in TCGLense, or with the mock's `/mock/approve`), keeps the token in
-`.lifesim.json` (mode 0600), and prints one stable line per event:
+it in TCGLense, or with the mock's `/mock/approve`), keeps the token and the
+offline game in `.lifesim.json` (mode 0600), and prints one stable line per event:
 
 ```
 PAIR code=ABCD-EFGH url=http://localhost:5173/life-devices/pair?code=ABCD-EFGH expires_in=600 interval=5
@@ -380,11 +408,20 @@ WRITE game=43 player=105 delta=-3 change_id=9f2c41d07a3be815-1 http=200 result=a
 GAME id=43 version=3f9a1c0b7d2e4a61 status=active lives=40,40,37,40 src=write
 GAME id=43 version=… status=active lives=33,40,37,40 src=poll
 FINISHED game=43 results=loss,loss,loss,win
+OFFLINE_START seats=4 life=40
+OFFLINE_SAVED lives=40,40,37,40
 ```
 
 `lifesim --help` lists the commands (`tap`, `long`, `back`, `knob N`,
 `seat I`, `turn I N`, `select ID|new`, `new-game P L F`, `rematch`,
-`wifi up|down`, `expect-life`, `expect-screen`, `render`, `ascii`, …).
+`wifi up|down|portal`, `offline-new P L`, `offline-resume`, `offline-replace`,
+`offline-keep`, `expect-life`, `expect-screen`, `render`, `ascii`, …). `--wifi
+down` or `--wifi portal` starts it without ever having been online:
+
+```sh
+.pio/sim/lifesim --server http://127.0.0.1:1 --wifi portal --script \
+  "offline-new 4 40; turn 2 -3; wait OFFLINE_SAVED; wait OFFLINE_SAVED; render out/offline.png"
+```
 
 ### Mock server
 
@@ -424,9 +461,9 @@ Exactly what ran, on 2026-12-29 (Linux host, PlatformIO 6.2.0; the live API run 
 
 | What | How | Result |
 |---|---|---|
-| Host unit tests | `pio test -e native` — 6 Unity suites over `lib/tcgd_core`: protocol + URLs + backoff, the per-seat sync engine, the App state machine (every status the contract names, both channels, offline, pairing), layout/hit-test for 1..12 seats + knob + gestures + renderer + seat colours, vibration + LED ring logic, when the setup hotspot opens and closes and which requests it answers | **76/76 pass** |
-| Firmware compiles | `pio run -e jc3636k718c -e ws-knob-18` on `platformio/espressif32@8.0.0` (arduino-esp32 3.3.12), GFX Library for Arduino 1.7.0, WiFiManager 2.0.17, ArduinoJson 7.2.1 | **both build**, no warnings in this repo's code. `jc3636k718c`: RAM 52,448 B (16.0 % of 320 KB), flash 1,472,634 B (22.5 % of the 6.25 MB app slot); `ws-knob-18`: the same RAM, flash 1,472,274 B. `-t merged` writes a 1.56 MB full image |
-| Simulator vs mock server | `python3 -m unittest tools/test_tools.py` — 13 scenarios: pairing (incl. rate-limited and expired codes), start + coalesced write, long poll of an app-side change, a lost response retried byte for byte and answered `duplicate`, 503 backoff, finish (both the poll-first and the `409` path), delete, revoke → re-pair, token reuse + picking a listed game, offline replay composing with an app-side change, rendering | **13/13 pass** |
+| Host unit tests | `pio test -e native` — 7 Unity suites over `lib/tcgd_core`: protocol + URLs + backoff, the per-seat sync engine, the App state machine (every status the contract names, both channels, offline, pairing), the offline game (every way in, saving, replacing, Wi-Fi and pairing changes under it), layout/hit-test for 1..12 seats + knob + gestures + renderer + seat colours, vibration + LED ring logic, when the setup hotspot opens and closes and which requests it answers | **104/104 pass** |
+| Firmware compiles | `pio run -e jc3636k718c -e ws-knob-18` on `platformio/espressif32@8.0.0` (arduino-esp32 3.3.12), GFX Library for Arduino 1.7.0, WiFiManager 2.0.17, ArduinoJson 7.2.1 | **both build**, no warnings in this repo's code. `jc3636k718c`: RAM 52,448 B (16.0 % of 320 KB), flash 1,485,266 B (22.7 % of the 6.25 MB app slot); `ws-knob-18`: the same RAM, flash 1,484,918 B. `-t merged` writes a 1.58 MB full image |
+| Simulator vs mock server | `python3 -m unittest tools/test_tools.py` — 14 scenarios: pairing (incl. rate-limited and expired codes), start + coalesced write, long poll of an app-side change, a lost response retried byte for byte and answered `duplicate`, 503 backoff, finish (both the poll-first and the `409` path), delete, revoke → re-pair, token reuse + picking a listed game, offline replay composing with an app-side change, an offline game before any Wi-Fi and across restarts, rendering | **14/14 pass** |
 | Simulator vs the real TCGLense API | `tools/live_e2e.py` against the API built from `PNRxA/tcglense` branch `feat/life-counter-device` at commit `86c2eed` (SQLite, `SEED_DUMMY_DATA=true`, `LIFE_DEVICES_ENABLED=true`, port 18080), signed in as the seeded account | **13/13 steps pass**: pair (code + QR URL, preview, approve, token), the app shows the device online, start a 4-seat Commander game, a −3 turn lands as one `adjust` event, a lost answer is resent with the same `change_id` and answered `duplicate: true` (applied once), an app-side change reaches the device through the long poll in ~0.04 s, device and app deltas compose after an offline spell, a finish seen by the poll drops the buffered change, a write meeting a finished game gets `409 game_finished` → dropped → re-read → results, rematch, delete → back to the list, a game started in the app is listed and opened, unpair → `401` → token wiped → new code |
 | Flash script | `python3 -m unittest tools/test_flash.py` — `scripts/flash.sh --dry-run` paths, checksums, port detection, image-kind checks, constants vs the real build's `flash_args.json` | **14/14 pass** (never run against a device) |
 | CI | `.github/workflows/build.yml` runs all of the above except the live API run | see the Actions tab |
@@ -496,7 +533,10 @@ Do these in order with `pio device monitor` open (USB CDC, 115200).
 16. **LED ring.** It matches the selected seat's colour (red and green swapped:
     colour order), all LEDs light, none flash at random, and it is dark during
     Wi-Fi setup.
-17. **On battery.** Unplug USB-C and do the first-time setup (flash the full
+17. **Offline game.** Start one from the setup screen, turn some totals, wait
+    3 s and unplug: it must be there to resume after a restart. While it is open,
+    joining the hotspot and saving a Wi-Fi must not leave it.
+18. **On battery.** Unplug USB-C and do the first-time setup (flash the full
     image to get back to it), then spin the knob fast with the ring lit: no
     restarts. After a restart caused by a sagging supply the screen says
     "Restarted: low voltage".
@@ -510,6 +550,7 @@ the assumptions above become facts.
 |---|---|
 | Screen dark, log running | Backlight polarity (checklist 2), init table (3). |
 | Stuck on "Connecting… to Wi-Fi" | Wrong password or a 5 GHz-only network. After 3 minutes of failing the setup hotspot opens again; or long-press that screen to open it now. |
+| No Wi-Fi at the table | Tap *Offline game* on the setup, "Connecting…" or pairing screen; on the game list it is the last item. |
 | "Getting a pairing code…" forever, `RETRYING` | The server URL (Settings shows it) or the server lacks `LIFE_DEVICES_ENABLED=true` (the routes then 404). |
 | Pairing code rejected in TCGLense | Codes expire after 10 minutes — tap the screen once the countdown says expired for a new one. A printer's pairing page doesn't take life-counter codes. |
 | "This device was removed - pair it again" | The device was unpaired in TCGLense, or the password was reset. Approve the new code. |
@@ -525,11 +566,13 @@ src/                 Arduino glue: board_pins.h (THE pin map), display (ST77916 
                      NVS storage, WiFiManager portal, haptics (DRV2605L), leds
                      (WS2812 ring), main (tasks + UI loop)
 lib/tcgd_core/       pure C++ (no Arduino): protocol, game_sync (coalescing,
-                     change_id, retries), app (state machine), layout (1..12
-                     seats + hit-test), input (knob, gestures), feedback (what the
-                     motor and LEDs do), canvas + screens (the renderer),
-                     portal_policy + portal_guard (when the setup hotspot opens
-                     and closes, which requests it answers), backoff, url, font
+                     change_id, retries), app (state machine),
+                     offline_game (the one game kept on the counter), layout
+                     (1..12 seats + hit-test), input (knob, gestures), feedback
+                     (what the motor and LEDs do), canvas + screens (the
+                     renderer), portal_policy + portal_guard (when the setup
+                     hotspot opens and closes, which requests it answers),
+                     backoff, url, font
 lib/qrcodegen/       Project Nayuki's QR Code generator (C), vendored, MIT
 test/                Unity suites for lib/tcgd_core (pio test -e native)
 tools/               sim/ (lifesim), build_sim.sh, mock_server.py, simdriver.py,

@@ -19,7 +19,7 @@ constexpr uint64_t kRetry = 180000, kTimeout = 300000;
 // The policy plus what WiFiManager and the radio would do with its actions.
 struct Rig {
   PortalPolicy p;
-  bool active, up = false, saved;
+  bool active, up = false, saved, offlineGame = false;
   uint64_t now = 1000;
   int opens = 0, closes = 0, reconnects = 0;
   explicit Rig(bool savedWifi) : active(!savedWifi), saved(savedWifi) { p.begin(savedWifi, now); }
@@ -30,6 +30,7 @@ struct Rig {
     in.up = up;
     in.saved = saved;
     in.save = save;
+    in.offlineGame = offlineGame;
     PortalPolicy::Action a = p.update(in, now);
     TEST_ASSERT_FALSE(a.open && a.close);
     if (a.open) active = true, opens++;
@@ -97,6 +98,35 @@ void test_failing_wifi_opens_then_times_out_and_retries() {
   TEST_ASSERT_FALSE(r.active);
   r.step(1);
   TEST_ASSERT_TRUE(r.active);
+}
+
+void test_offline_game_holds_the_portal_back() {
+  Rig r(true);
+  r.step(kRetry - 10);
+  r.offlineGame = true;
+  r.step(10 * kRetry);
+  TEST_ASSERT_FALSE(r.active);
+  r.offlineGame = false;
+  r.step(kRetry);  // its full time again
+  TEST_ASSERT_FALSE(r.active);
+  r.step(1);
+  TEST_ASSERT_TRUE(r.active);
+  // One already open runs its course, and doesn't come back over the game.
+  r.offlineGame = true;
+  r.step(kTimeout - 1);
+  TEST_ASSERT_TRUE(r.active);
+  r.step(2);
+  TEST_ASSERT_FALSE(r.active);
+  TEST_ASSERT_EQUAL(1, r.reconnects);
+  r.step(10 * kRetry);
+  TEST_ASSERT_FALSE(r.active);
+  // First-time setup stays reachable, even after "Exit" in the page.
+  Rig first(false);
+  first.offlineGame = true;
+  first.step(10 * kTimeout);
+  TEST_ASSERT_TRUE(first.active);
+  first.exitPage();
+  TEST_ASSERT_TRUE(first.active);
 }
 
 void test_failing_wifi_coming_back_closes() {
@@ -286,6 +316,7 @@ int main(int, char**) {
   RUN_TEST(test_first_boot_stays_open_until_joined);
   RUN_TEST(test_first_boot_exit_reopens);
   RUN_TEST(test_failing_wifi_opens_then_times_out_and_retries);
+  RUN_TEST(test_offline_game_holds_the_portal_back);
   RUN_TEST(test_failing_wifi_coming_back_closes);
   RUN_TEST(test_failing_wifi_exit_retries_for_the_full_time);
   RUN_TEST(test_requested_stays_open_while_connected);

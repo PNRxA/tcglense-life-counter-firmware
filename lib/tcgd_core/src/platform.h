@@ -44,6 +44,7 @@ struct StoredSettings {
   std::string tokenServer;  // the server the token belongs to
   long long deviceId = 0;
   std::string deviceName;
+  std::string offlineGame;  // OfflineGame::encode() (empty = none); not tied to any server
 };
 
 class Storage {
@@ -52,7 +53,10 @@ class Storage {
   // Must be durable when it returns: the token is shown exactly once.
   virtual void saveCredential(const std::string& token, const std::string& server, long long deviceId,
                               const std::string& name) = 0;
+  // Leaves the offline game alone.
   virtual void clearCredential() = 0;
+  // Replaces the one saved offline game. False if it could not be stored.
+  virtual bool saveOfflineGame(const std::string& encoded) = 0;
 };
 
 class Rng {

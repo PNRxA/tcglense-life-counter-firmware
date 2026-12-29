@@ -80,6 +80,11 @@ struct RingInput {
   int life = 0;  // the total shown for that seat
 };
 
+// What the ring has to show for the App's current state. `allowed`: off until
+// the device has been online once and while the setup hotspot is open - then
+// the radio draws the most, off the same battery. That includes an offline game.
+RingInput ringInput(const App& app, ScreenPower power, uint64_t nowMs);
+
 class RingLogic {
  public:
   static constexpr uint32_t kPulseMs = 260;

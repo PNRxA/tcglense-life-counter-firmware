@@ -21,6 +21,7 @@ void NvsStorage::load(StoredSettings& s, std::string& apPassword) {
   s.tokenServer = getStr(p, "tokserver");
   s.deviceId = p.getLong64("did", 0);
   s.deviceName = getStr(p, "dname");
+  s.offlineGame = getStr(p, "offgame");
   apPassword = getStr(p, "appass");
   p.end();
 }
@@ -51,6 +52,14 @@ void NvsStorage::clearCredential() {
   p.remove("did");
   p.remove("dname");
   p.end();
+}
+
+bool NvsStorage::saveOfflineGame(const std::string& encoded) {
+  Preferences p;
+  if (!p.begin(kNs, false)) return false;
+  bool ok = p.putString("offgame", encoded.c_str()) == encoded.size();  // commits
+  p.end();
+  return ok;
 }
 
 void NvsStorage::saveApPassword(const std::string& pw) {

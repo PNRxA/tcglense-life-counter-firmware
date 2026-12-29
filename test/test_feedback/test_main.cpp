@@ -3,6 +3,8 @@
 
 #include "canvas.h"
 #include "feedback.h"
+#include "fixtures.h"
+#include "screens.h"
 
 using namespace tcgd;
 
@@ -181,6 +183,47 @@ void test_ring_status_and_off() {
   for (const LedColor& p : r.px) TEST_ASSERT_EQUAL(0, sum(p));
 }
 
+void test_ring_input_offline_game() {
+  FakeStorage st;
+  FakeRng rng;
+  App app(AppConfig(), st, rng);
+  StoredSettings s;
+  s.server = "https://t.example";
+  s.offlineGame = "1;40;1;40,37";
+  app.begin(s, 0);
+  RingInput in = ringInput(app, kOn, 0);
+  TEST_ASSERT_FALSE(in.allowed);  // never been online
+  TEST_ASSERT_TRUE(in.offline);
+  app.setWifi(WifiState::Up, 0);
+  app.setWifi(WifiState::Connecting, 0);
+  TEST_ASSERT_TRUE(ringInput(app, kOn, 0).offline);
+  Gesture tap;
+  tap.type = GestureType::Tap;
+  tap.x = 180;
+  tap.y = kOfflineButtonY;
+  app.onGesture(tap, 0);
+  in = ringInput(app, kOn, 0);  // the menu: dark, no warning
+  TEST_ASSERT_TRUE(in.allowed);
+  TEST_ASSERT_FALSE(in.offline || in.retrying || in.inGame);
+  app.onGesture(tap, 0);
+  TEST_ASSERT_TRUE(app.screen() == Screen::OfflineGame);
+  in = ringInput(app, ScreenPower::Dim, 0);
+  TEST_ASSERT_TRUE(in.allowed && in.inGame && in.power == ScreenPower::Dim);
+  TEST_ASSERT_FALSE(in.offline || in.retrying);
+  TEST_ASSERT_EQUAL_HEX16(kSeatPalette[1].selected, in.seatColor);
+  TEST_ASSERT_EQUAL(37, in.life);
+  // A turn pulses.
+  RingLogic ring;
+  LedColor px[13];
+  ring.update(ringInput(app, kOn, 0), 0, px, 13);
+  app.onKnob(1, 100);
+  ring.update(ringInput(app, kOn, 100), 100, px, 13);
+  for (const LedColor& p : px) TEST_ASSERT_TRUE(p == ledColor(kSeatPalette[1].selected, kLedPulse));
+  // Off while the hotspot is up, offline game or not.
+  app.setWifi(WifiState::Portal, 200);
+  TEST_ASSERT_FALSE(ringInput(app, kOn, 200).allowed);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_haptic_effects);
@@ -191,5 +234,6 @@ int main(int, char**) {
   RUN_TEST(test_led_color_limits);
   RUN_TEST(test_ring_seat_and_pulse);
   RUN_TEST(test_ring_status_and_off);
+  RUN_TEST(test_ring_input_offline_game);
   return UNITY_END();
 }

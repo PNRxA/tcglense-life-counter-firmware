@@ -40,7 +40,7 @@ PortalPolicy::Action PortalPolicy::update(const Input& in, uint64_t nowMs) {
     a.reconnect = !in.up && in.saved;
     if (in.up || in.saved) return a;
   }
-  if (in.up) disconnectedSince_ = nowMs;
+  if (in.up || in.offlineGame) disconnectedSince_ = nowMs;
   if (openRequested_) return open(Reason::Requested, nowMs);
   if (in.up) return a;
   if (!in.saved) return open(Reason::NothingSaved, nowMs);  // the portal is the only way to set it up

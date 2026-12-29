@@ -103,6 +103,8 @@ void test_layout_every_seat_hittable_and_labels_fit() {
 void test_form_rows() {
   for (int i = 0; i < 4; i++) TEST_ASSERT_EQUAL(i, formRowAt(kFormRowY[i]));
   TEST_ASSERT_EQUAL(-1, formRowAt(20));
+  for (int i = 0; i < 3; i++) TEST_ASSERT_EQUAL(i, offlineFormRowAt(kOfflineFormRowY[i]));
+  TEST_ASSERT_EQUAL(-1, offlineFormRowAt(20));
 }
 
 // ---- knob ---------------------------------------------------------------------------
@@ -407,6 +409,134 @@ void test_render_every_screen() {
   TEST_ASSERT_TRUE(inked() > 1000);
 }
 
+static int countIn(int x0, int y0, int x1, int y1, uint16_t color) {
+  int n = 0;
+  for (int y = y0; y <= y1; y++)
+    for (int x = x0; x <= x1; x++) n += g_buf[(size_t)y * 360 + x] == color;
+  return n;
+}
+
+// The button is drawn where offlineButtonAt() takes it, alone in its band and
+// inside the round edge, also under a message.
+void test_offline_button_is_clear() {
+  const int top = kOfflineButtonY - kOfflineButtonH / 2, bottom = kOfflineButtonY + kOfflineButtonH / 2;
+  for (int i = 0; i < 5; i++) {
+    FakeStorage st;
+    FakeRng rng;
+    AppConfig cfg;
+    cfg.firmware = "0.2.0";
+    App app(cfg, st, rng);
+    StoredSettings s;
+    s.server = "https://" + std::string(40, 'x') + ".example";
+    app.begin(s, 0);
+    app.setPortalInfo("TCGLense-Life-ABCD", "abcdefghjk", "192.168.4.1");
+    app.setWifi(i == 0 ? WifiState::Connecting : i == 1 ? WifiState::Portal : WifiState::Up, 0);
+    if (i >= 3) {
+      HttpRequest q;
+      uint32_t t;
+      app.nextRequest(Channel::Main, 0, q, t);
+      app.onResponse(Channel::Main, resp(200, pairJson()), 0);
+    }
+    uint64_t now = i == 4 ? 700000 : 1000;  // 4: the code has expired
+    app.serverRejected("not a usable URL, and a long text too", now);
+    TEST_ASSERT_TRUE(hasOfflineButton(app.screen()));
+    Canvas c(360, 360, g_buf.data());
+    renderApp(app, now, c);
+    std::string m = std::to_string(i);
+    for (int y = top; y < bottom; y++)
+      for (int x = 0; x < 360; x++) {
+        float dx = x + 0.5f - 180, dy = y + 0.5f - 180, d = std::sqrt(dx * dx + dy * dy);
+        uint16_t p = c.at(x, y);
+        if (d >= 174) continue;  // the ring
+        bool button = p == color::kSeatSelected || p == color::kText;
+        TEST_ASSERT_TRUE_MESSAGE(button || p == color::kBg, m.c_str());
+        if (button) TEST_ASSERT_TRUE_MESSAGE(offlineButtonAt(x, y), m.c_str());
+      }
+    TEST_ASSERT_TRUE_MESSAGE(countIn(90, top, 270, bottom, color::kSeatSelected) > 4000, m.c_str());
+    // Whole: not cut by the edge.
+    float hx = kOfflineButtonW / 2.0f - kOfflineButtonH / 2.0f, hy = kOfflineButtonY - 180;
+    TEST_ASSERT_TRUE(std::sqrt(hx * hx + hy * hy) + kOfflineButtonH / 2.0f < 174);
+  }
+}
+
+void test_offline_label_is_clear_of_the_seats() {
+  auto apart = [](float ax, float ay, float aw, float ah, float bx, float by, float bw, float bh) {
+    return std::fabs(ax - bx) >= (aw + bw) / 2 || std::fabs(ay - by) >= (ah + bh) / 2;
+  };
+  for (int n = 1; n <= 12; n++) {
+    Layout l = layoutFor(n);
+    for (const auto& r : l.regions) {
+      std::string m = "n=" + std::to_string(n);
+      TEST_ASSERT_TRUE_MESSAGE(apart(180, kOfflineLabelY, kOfflineLabelW, kOfflineLabelH, r.labelX, r.labelY,
+                                     textWidth(3, r.lifeScale), digitHeight(r.lifeScale)), m.c_str());
+      if (r.nameScale > 0)
+        TEST_ASSERT_TRUE_MESSAGE(apart(180, kOfflineLabelY, kOfflineLabelW, kOfflineLabelH, r.labelX, r.nameY,
+                                       textWidth(9, r.nameScale), 8 * r.nameScale), m.c_str());
+    }
+  }
+  TEST_ASSERT_TRUE(textWidth(12, 1) < kOfflineLabelW);
+}
+
+void test_render_offline_screens() {
+  FakeStorage st;
+  FakeRng rng;
+  App app(AppConfig(), st, rng);
+  StoredSettings s;
+  s.server = "https://t.example";
+  s.token = "tcgd_" + std::string(64, 'b');
+  s.tokenServer = s.server;
+  app.begin(s, 0);
+  app.setWifi(WifiState::Up, 0);
+  Canvas c(360, 360, g_buf.data());
+  auto send = [&](GestureType t, int y = 180) {
+    Gesture g;
+    g.type = t;
+    g.x = 180;
+    g.y = y;
+    app.onGesture(g, 0);
+  };
+  // The list isn't there yet, the offline item is.
+  app.onKnob(1, 0);
+  renderApp(app, 0, c);
+  TEST_ASSERT_TRUE(countIn(40, 142, 320, 218, color::kSeatSelected) > 15000);
+  // A server game with an unsent change underneath, and no Wi-Fi.
+  HttpRequest q;
+  uint32_t t;
+  app.nextRequest(Channel::Main, 0, q, t);
+  app.onResponse(Channel::Main, resp(200, "{\"games\":[" + gameJson(42, "v", {40, 39}) + "]}"), 0);
+  app.onKnob(-2, 0);
+  send(GestureType::Tap);
+  TEST_ASSERT_TRUE(app.screen() == Screen::Game);
+  app.onKnob(-3, 0);
+  app.setWifi(WifiState::Portal, 0);
+  send(GestureType::Tap, kOfflineButtonY);
+  auto neutral = [&](Screen want) {
+    TEST_ASSERT_EQUAL_STRING(screenName(want), screenName(app.screen()));
+    app.tick(0);
+    renderApp(app, 0, c);
+    TEST_ASSERT_EQUAL_HEX16(color::kDim, c.at(3, 180));  // the ring
+    TEST_ASSERT_EQUAL(0, countIn(100, 10, 260, 34, color::kBad) + countIn(100, 10, 260, 34, color::kWarn));
+  };
+  neutral(Screen::OfflineNew);
+  send(GestureType::Tap, kOfflineFormRowY[2]);
+  neutral(Screen::OfflineGame);
+  TEST_ASSERT_TRUE(app.unsentChanges() > 0);
+  TEST_ASSERT_EQUAL(0, countIn(100, 330, 260, 350, color::kWarn));  // no "N unsent"
+  TEST_ASSERT_EQUAL_HEX16(color::kDim, c.at(180 - kOfflineLabelW / 2 + 4, kOfflineLabelY));
+  TEST_ASSERT_EQUAL_HEX16(kSeatPalette[0].selected, c.at(100, 320));
+  send(GestureType::SwipeRight);
+  send(GestureType::Tap, kOfflineButtonY);
+  neutral(Screen::OfflineMenu);
+  app.onKnob(1, 0);
+  send(GestureType::Tap);
+  send(GestureType::Tap, kOfflineFormRowY[2]);
+  neutral(Screen::OfflineReplace);
+  TEST_ASSERT_EQUAL(0, countIn(50, 170, 310, 270, color::kBad));  // "Keep" first
+  app.onKnob(1, 0);
+  renderApp(app, 0, c);
+  TEST_ASSERT_TRUE(countIn(50, 170, 310, 270, color::kBad) > 5000);
+}
+
 void test_wifi_setup_shows_firmware_version() {
   auto renderFor = [](const std::string& ver, const std::string& serverErr) {
     FakeStorage st;
@@ -458,6 +588,9 @@ int main(int, char**) {
   RUN_TEST(test_seat_color_follows_position);
   RUN_TEST(test_render_game_highlights_selected);
   RUN_TEST(test_render_every_screen);
+  RUN_TEST(test_offline_button_is_clear);
+  RUN_TEST(test_offline_label_is_clear_of_the_seats);
+  RUN_TEST(test_render_offline_screens);
   RUN_TEST(test_wifi_setup_shows_firmware_version);
   return UNITY_END();
 }

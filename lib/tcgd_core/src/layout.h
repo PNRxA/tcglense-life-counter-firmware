@@ -74,4 +74,26 @@ inline int formRowAt(int y) {
   return -1;
 }
 
+// New-offline-game form rows (Players, Life, Start).
+constexpr int kOfflineFormRowY[3] = {130, 190, 268};
+inline int offlineFormRowAt(int y) {
+  for (int i = 0; i < 3; i++)
+    if (y >= kOfflineFormRowY[i] - kFormRowHalfH && y <= kOfflineFormRowY[i] + kFormRowHalfH) return i;
+  return -1;
+}
+
+// The "OFFLINE GAME" label over an offline game: centre y, size.
+constexpr int kOfflineLabelY = 16, kOfflineLabelW = 84, kOfflineLabelH = 12;
+
+// The "Offline game" button of the Wi-Fi and pairing screens.
+constexpr int kOfflineButtonY = 304;
+constexpr int kOfflineButtonW = 180, kOfflineButtonH = 36;
+// Is a touch on it (or just off its edge)?
+inline bool offlineButtonAt(int x, int y) {
+  constexpr int slop = 4;
+  int dx = x - kScreenW / 2, dy = y - kOfflineButtonY;
+  return dx >= -kOfflineButtonW / 2 - slop && dx <= kOfflineButtonW / 2 + slop && dy >= -kOfflineButtonH / 2 - slop &&
+         dy <= kOfflineButtonH / 2 + slop;
+}
+
 }  // namespace tcgd

@@ -50,7 +50,10 @@ const char* kUsage = R"(lifesim - the TCGLense life-counter firmware core on the
 
 Options:
   --server URL        http:// base URL of a TCGLense API (or tools/mock_server.py)
-  --state-file F      where the device token is kept (default .lifesim.json, mode 0600)
+  --state-file F      where the device token and the offline game are kept
+                      (default .lifesim.json, mode 0600)
+  --wifi STATE        Wi-Fi at the start: up (default), down (connecting to a saved
+                      one) or portal (first-time setup, never online)
   --script S          commands separated by ';' or newlines
   --script-file F     commands from a file
   --stdin             commands from stdin, one per line; prints "DONE <cmd>" after each
@@ -63,20 +66,26 @@ Commands:
   wait PREFIX [SECS]      wait (default 60 s) for an event line starting with PREFIX
                           (searches from just after the previous wait's match)
   sleep MS                let time pass
-  wifi up|down            simulate Wi-Fi coming and going
+  wifi up|down|portal     simulate Wi-Fi coming and going, or the setup hotspot open
   lose-response N        (test hook) the next N life writes reach the server but
                           their answers are dropped, as if the connection died
   poll off|on             (test hook) hold back the long-poll channel, e.g. to make a
                           write - not the poll - be the first to meet a finished game
   tap X Y | long | back | swipe-left|right|up|down
   knob N                  N detents (negative = the other way), 40 ms apart
-  seat I                  tap seat I (0-based) on the game screen
+  seat I                  tap seat I (0-based) on the game screen (also an offline game)
   turn I N                select seat I, then turn N detents
   select ID|new           on the game list: focus game ID (or "New game") and tap
   new-game P L [FORMAT]   from the game list: New game, P players, L life, start
   rematch                 on a finished game: choose Rematch and tap
+  offline                 open the offline game's screens: the button, or the list's item
+  offline-new P L         new offline game: P players, L life, start. With one saved it
+                          stops at the warning (screen offline-replace)
+  offline-replace         on the warning: delete the saved game and start the new one
+  offline-keep            on the warning: keep the saved game (back to the form)
+  offline-resume          resume the saved offline game
   expect-screen NAME      fail unless the screen is NAME (pairing, picker, game, finished, ...)
-  expect-life I V         fail unless seat I shows V (server total + pending)
+  expect-life I V         fail unless seat I shows V (server total + pending; or the offline game's total)
   expect-unsent N         fail unless N seats have changes buffered
   state                   print STATE screen=... game=... lives=... pending=...
   render FILE.png         write the current screen
@@ -111,32 +120,64 @@ class FileStorage : public Storage {
     ss << f.rdbuf();
     JsonDocument doc;
     if (deserializeJson(doc, ss.str())) return;
-    s.token = doc["token"] | "";
-    s.tokenServer = doc["token_server"] | "";
-    s.deviceId = doc["device_id"] | 0LL;
-    s.deviceName = doc["name"] | "";
+    kept_.token = doc["token"] | "";
+    kept_.tokenServer = doc["token_server"] | "";
+    kept_.deviceId = doc["device_id"] | 0LL;
+    kept_.deviceName = doc["name"] | "";
+    kept_.offlineGame = doc["offline_game"] | "";
+    s = kept_;
   }
   void saveCredential(const std::string& token, const std::string& server, long long id,
                       const std::string& name) override {
+    kept_.token = token;
+    kept_.tokenServer = server;
+    kept_.deviceId = id;
+    kept_.deviceName = name;
+    write();
+  }
+  void clearCredential() override {
+    std::string game = kept_.offlineGame;
+    kept_ = StoredSettings();
+    kept_.offlineGame = game;
+    write();
+  }
+  bool saveOfflineGame(const std::string& encoded) override {
+    kept_.offlineGame = encoded;
+    return write();
+  }
+  void forget() {
+    kept_ = StoredSettings();
+    write();
+  }
+
+ private:
+  bool write() {
+    if (kept_.token.empty() && kept_.offlineGame.empty()) {
+      unlink(path_.c_str());
+      return true;
+    }
     JsonDocument doc;
-    doc["token"] = token;
-    doc["token_server"] = server;
-    doc["device_id"] = id;
-    doc["name"] = name;
+    if (!kept_.token.empty()) {
+      doc["token"] = kept_.token;
+      doc["token_server"] = kept_.tokenServer;
+      doc["device_id"] = kept_.deviceId;
+      doc["name"] = kept_.deviceName;
+    }
+    if (!kept_.offlineGame.empty()) doc["offline_game"] = kept_.offlineGame;
     std::string out;
     serializeJson(doc, out);
     std::string tmp = path_ + ".tmp";
     {
       std::ofstream f(tmp, std::ios::trunc);
       f << out << "\n";
+      if (!f.flush()) return false;
     }
     chmod(tmp.c_str(), 0600);
-    rename(tmp.c_str(), path_.c_str());
+    return rename(tmp.c_str(), path_.c_str()) == 0;
   }
-  void clearCredential() override { unlink(path_.c_str()); }
 
- private:
   std::string path_;
+  StoredSettings kept_;  // what is in the file
 };
 
 std::string trim(const std::string& s) {
@@ -213,10 +254,16 @@ int renderLayouts(const std::string& dir, bool ascii) {
   return 0;
 }
 
+bool parseWifi(const std::string& s, WifiState& out) {
+  if (s != "up" && s != "down" && s != "portal") return false;
+  out = s == "up" ? WifiState::Up : s == "down" ? WifiState::Connecting : WifiState::Portal;
+  return true;
+}
+
 class Sim {
  public:
-  Sim(const std::string& server, const std::string& stateFile, bool quiet)
-      : storage_(stateFile), stateFile_(stateFile), quiet_(quiet) {
+  Sim(const std::string& server, const std::string& stateFile, bool quiet, WifiState wifi)
+      : storage_(stateFile), quiet_(quiet) {
     AppConfig cfg;
     cfg.model = "lifesim";
     cfg.firmware = TCGD_FIRMWARE_VERSION;
@@ -227,7 +274,8 @@ class Sim {
     st.server = b.ok ? b.url : server;
     server_ = st.server;
     app_->begin(st, nowMs());
-    app_->setWifi(WifiState::Up, nowMs());
+    app_->setPortalInfo("TCGLense-Life-SIM0", "simulated1", "192.168.4.1");
+    app_->setWifi(wifi, nowMs());
   }
 
   bool start(std::string& err) {
@@ -256,7 +304,9 @@ class Sim {
     }
     if (c == "wifi") {
       std::lock_guard<std::mutex> l(mu_);
-      app_->setWifi(arg(1) == "down" ? WifiState::Connecting : WifiState::Up, nowMs());
+      WifiState st;
+      if (!parseWifi(arg(1), st)) return usage(line);
+      app_->setWifi(st, nowMs());
       return 0;
     }
     if (c == "lose-response") {
@@ -289,6 +339,15 @@ class Sim {
       }
       return gesture(GestureType::Tap, 180, 180);
     }
+    if (c == "offline") return offline();
+    if (c == "offline-new") return offlineNew((int)num(1), (int)num(2));
+    if (c == "offline-resume") {
+      int r = offline();
+      if (r) return r;
+      return offlineChoose(Screen::OfflineMenu, -App::kOfflineMenuItems, Screen::OfflineGame);
+    }
+    if (c == "offline-replace") return offlineChoose(Screen::OfflineReplace, 1, Screen::OfflineGame);
+    if (c == "offline-keep") return offlineChoose(Screen::OfflineReplace, -1, Screen::OfflineNew);
     if (c == "expect-screen") {
       std::lock_guard<std::mutex> l(mu_);
       std::string s = screenName(app_->screen());
@@ -296,6 +355,12 @@ class Sim {
     }
     if (c == "expect-life") {
       std::lock_guard<std::mutex> l(mu_);
+      if (app_->screen() == Screen::OfflineGame) {
+        const OfflineGame& o = app_->offlineGame();
+        if (num(1) < 0 || num(1) >= o.seats()) return fail(3, "no such seat");
+        int v = o.life((int)num(1));
+        return v == num(2) ? 0 : fail(3, "seat " + arg(1) + " shows " + std::to_string(v) + ", expected " + arg(2));
+      }
       const GameSync* s = app_->openSync();
       if (!s || !s->hasGame() || (size_t)num(1) >= s->game().players.size()) return fail(3, "no such seat");
       int v = s->displayLife((size_t)num(1));
@@ -313,7 +378,8 @@ class Sim {
     if (c == "render") return render(arg(1), false);
     if (c == "ascii") return render("", true);
     if (c == "forget") {
-      unlink(stateFile_.c_str());
+      std::lock_guard<std::mutex> l(mu_);
+      storage_.forget();
       return 0;
     }
     if (c == "quit") return -1;
@@ -387,8 +453,9 @@ class Sim {
     float x, y;
     {
       std::lock_guard<std::mutex> l(mu_);
-      if (app_->screen() != Screen::Game) return fail(3, "not on a game");
-      const Layout& lay = app_->layout();
+      bool offline = app_->screen() == Screen::OfflineGame;
+      if (!offline && app_->screen() != Screen::Game) return fail(3, "not on a game");
+      Layout lay = offline ? layoutFor(app_->offlineGame().seats()) : app_->layout();
       if (i < 0 || i >= (int)lay.regions.size()) return fail(3, "no seat " + std::to_string(i));
       x = lay.regions[i].labelX;
       y = lay.regions[i].labelY;
@@ -451,6 +518,58 @@ class Sim {
     return 0;
   }
 
+  // From the button or the list's item to OfflineMenu / OfflineNew.
+  int offline() {
+    std::lock_guard<std::mutex> l(mu_);
+    if (app_->offlineOpen()) return 0;
+    Gesture g;
+    g.type = GestureType::Tap;
+    g.x = 180;
+    g.y = kOfflineButtonY;
+    if (app_->screen() == Screen::Picker) app_->onKnob(app_->pickerItems(), nowMs());
+    else if (!hasOfflineButton(app_->screen())) return fail(3, "no offline game from here");
+    app_->onGesture(g, nowMs());
+    return app_->offlineOpen() ? 0 : fail(3, "the offline game didn't open");
+  }
+
+  // On `from`: turn the knob by `steps`, tap, and be on `to`.
+  int offlineChoose(Screen from, int steps, Screen to) {
+    std::lock_guard<std::mutex> l(mu_);
+    if (app_->screen() != from) return fail(3, std::string("not on ") + screenName(from));
+    app_->onKnob(steps, nowMs());
+    Gesture g;
+    g.type = GestureType::Tap;
+    g.x = g.y = 180;
+    app_->onGesture(g, nowMs());
+    return app_->screen() == to ? 0 : fail(3, std::string("screen is ") + screenName(app_->screen()));
+  }
+
+  int offlineNew(int players, int life) {
+    int r = offline();
+    if (r) return r;
+    std::lock_guard<std::mutex> l(mu_);
+    uint64_t t = nowMs();
+    Gesture g;
+    g.type = GestureType::Tap;
+    g.x = g.y = 180;
+    if (app_->screen() == Screen::OfflineMenu) {
+      app_->onKnob(1 - app_->offlineMenuFocus(), t);  // "New game"
+      app_->onGesture(g, t);
+    }
+    if (app_->screen() != Screen::OfflineNew) return fail(3, "New offline game didn't open");
+    g.y = kOfflineFormRowY[0];
+    app_->onGesture(g, t);
+    app_->onKnob(players - app_->offlineForm().players, t);
+    g.y = kOfflineFormRowY[1];
+    app_->onGesture(g, t);
+    for (int guard = 0; guard < 4000 && app_->offlineForm().life != life; guard++)
+      app_->onKnob(app_->offlineForm().life < life ? 1 : -1, t);
+    if (app_->offlineForm().life != life) return fail(3, "can't set starting life " + std::to_string(life));
+    g.y = kOfflineFormRowY[2];
+    app_->onGesture(g, t);
+    return 0;
+  }
+
   void printState() {
     std::lock_guard<std::mutex> l(mu_);
     std::string s = std::string("STATE screen=") + screenName(app_->screen()) +
@@ -465,6 +584,9 @@ class Sim {
       s += " game=" + std::to_string(g->gameId()) + " version=" + g->game().version + " lives=" + lives +
            " pending=" + pend + " selected=" + std::to_string(app_->selectedSeatIndex());
     }
+    if (app_->offlineOpen() && app_->offlineGame().exists())
+      s += " offline_lives=" + app_->offlineGame().lives() +
+           " offline_selected=" + std::to_string(app_->offlineGame().selected());
     s += " unsent=" + std::to_string(app_->unsentChanges());
     printf("%s\n", s.c_str());
     fflush(stdout);
@@ -522,7 +644,6 @@ class Sim {
   }
 
   FileStorage storage_;
-  std::string stateFile_;
   bool quiet_;
   RandomRng rng_;
   std::unique_ptr<App> app_;
@@ -543,6 +664,7 @@ int main(int argc, char** argv) {
   g_t0 = monoMs();
   setvbuf(stdout, nullptr, _IOLBF, 0);
   std::string server, stateFile = ".lifesim.json", script, layouts;
+  WifiState wifi = WifiState::Up;
   bool fromStdin = false, keepGoing = false, quiet = false, ascii = false;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
@@ -555,7 +677,13 @@ int main(int argc, char** argv) {
     };
     if (a == "--server") server = val();
     else if (a == "--state-file") stateFile = val();
-    else if (a == "--script") script += val() + "\n";
+    else if (a == "--wifi") {
+      std::string v = val();
+      if (!parseWifi(v, wifi)) {
+        fprintf(stderr, "--wifi is up, down or portal\n");
+        return 4;
+      }
+    } else if (a == "--script") script += val() + "\n";
     else if (a == "--script-file") {
       std::ifstream f(val());
       std::stringstream ss;
@@ -579,7 +707,7 @@ int main(int argc, char** argv) {
     fprintf(stderr, "--server is required\n%s", kUsage);
     return 4;
   }
-  Sim sim(server, stateFile, quiet);
+  Sim sim(server, stateFile, quiet, wifi);
   std::string err;
   if (!sim.start(err)) {
     fprintf(stderr, "%s\n", err.c_str());
