@@ -2,8 +2,8 @@
 //
 // The knob on the Guition JC3636K718C is NOT a quadrature encoder and has no
 // push switch: it has two independent direction switches, each pulling its
-// own GPIO low for one pulse per detent (community reports; see the
-// README's hardware notes). The board layer samples both lines from a fast
+// own GPIO low for one pulse per detent (community reports; see
+// docs/hardware.md). The board layer samples both lines from a fast
 // periodic timer and feeds the levels here.
 #pragma once
 #include <stdint.h>

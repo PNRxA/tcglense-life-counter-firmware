@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Flash the TCGLense life-counter firmware onto a Guition JC3636K718C (or the
 # Waveshare ESP32-S3-Knob-Touch-LCD-1.8 with --board ws-knob-18).
-# Run with --help for usage. Untested on a real device -- see the README.
+# Run with --help for usage. Untested on a real device -- see docs/development.md.
 set -euo pipefail
 
 REPO="${TCGD_FLASH_REPO:-PNRxA/tcglense-life-counter-firmware}"
@@ -332,8 +332,8 @@ warn_and_confirm() {
   cat >&2 <<EOF
 
   ==================================================================
-    This firmware has NEVER run on real hardware. Read the README's
-    first power-on checklist before trusting it.
+    This firmware has NEVER run on real hardware. Work through
+    docs/power-on-checklist.md before trusting it.
   ==================================================================
 
   About to: $what
