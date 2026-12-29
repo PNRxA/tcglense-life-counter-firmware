@@ -218,6 +218,19 @@ void test_drop_after_12h_from_first_send() {
   TEST_ASSERT_EQUAL(1, (int)r.s.frozenCount());
 }
 
+// The UI loop's clock can be a little older than a send the network task just made.
+void test_tick_older_than_the_send_keeps_the_change() {
+  Rig r;
+  r.s.turn(101, -1, 0);
+  r.s.tick(1000);
+  WriteRequest w;
+  TEST_ASSERT_TRUE(r.s.nextWrite(60020, w));
+  r.s.onWriteResponse(w, resp(503), 60080);
+  r.s.tick(60000);
+  TEST_ASSERT_EQUAL(1, (int)r.s.frozenCount());
+  TEST_ASSERT_EQUAL(39, r.s.displayLife(0));
+}
+
 void test_adopt_finished_or_seat_removed() {
   Rig r;
   r.s.turn(104, -3, 0);
@@ -307,6 +320,7 @@ int main(int, char**) {
   RUN_TEST(test_401_reports_unauthorized);
   RUN_TEST(test_200_without_parsable_game);
   RUN_TEST(test_drop_after_12h_from_first_send);
+  RUN_TEST(test_tick_older_than_the_send_keeps_the_change);
   RUN_TEST(test_adopt_finished_or_seat_removed);
   RUN_TEST(test_stale_response_does_not_clear_new_change);
   RUN_TEST(test_unanswered_change_is_not_counted_twice);

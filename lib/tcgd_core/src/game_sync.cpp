@@ -146,7 +146,8 @@ bool GameSync::turn(long long playerId, int steps, uint64_t nowMs) {
 
 void GameSync::tick(uint64_t nowMs) {
   for (auto& s : seats_) {
-    if (s.frozen && !s.sending && s.firstSentMs != 0 && nowMs - s.firstSentMs >= kDropUnsentAfterMs) {
+    // `nowMs` can be older than a send another task just made: compare by adding.
+    if (s.frozen && !s.sending && s.firstSentMs != 0 && nowMs >= s.firstSentMs + kDropUnsentAfterMs) {
       // Past 24 h the server forgets the change_id, so a resend could apply
       // twice; give up at 12 h, before that can happen.
       notice(SyncNotice::Kind::DroppedStale, s.playerId, s.frozenDelta);
