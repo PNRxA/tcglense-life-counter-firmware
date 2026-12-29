@@ -315,10 +315,10 @@ void setup() {
 }
 
 void loop() {
-  uint64_t now = nowMs();
-
-  // Wi-Fi + the setup portal.
+  // Wi-Fi + the setup portal. Joining from the portal blocks for seconds: read
+  // the clock after it, or messages would have run out before they are drawn.
   bool up = g_wifi.process();
+  uint64_t now = nowMs();
   std::string submitted;
   bool gotServer = g_wifi.takeSubmittedServer(submitted);
   g_wifi.takePortalOpened();
