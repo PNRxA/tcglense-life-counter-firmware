@@ -23,9 +23,6 @@
 #ifndef WATCHDOG_TIMEOUT_S
 #define WATCHDOG_TIMEOUT_S 90  // network tasks: > 25 s long poll + 40 s read timeout + slack
 #endif
-#ifndef SLEEP_AFTER_MS
-#define SLEEP_AFTER_MS (10UL * 60UL * 1000UL)  // no touch/knob this long -> backlight off (the network keeps running)
-#endif
 #ifndef BACKLIGHT_MAX
 #define BACKLIGHT_MAX 1023  // screen brightness 100 % (10-bit PWM)
 #endif

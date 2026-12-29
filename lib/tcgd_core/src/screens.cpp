@@ -247,15 +247,19 @@ void newGame(const App& app, uint64_t nowMs, Canvas& c) {
   if (app.message(nowMs).empty()) text(c, 322, "Turn: change  Tap: next", 1, color::kDim);
 }
 
+std::string delayLabel(int sec) {
+  return sec == 0 ? "Never" : sec < 60 ? std::to_string(sec) + " s" : std::to_string(sec / 60) + " min";
+}
+
 void settings(const App& app, uint64_t nowMs, Canvas& c) {
   int n = app.settingsRows();
-  bool six = n > 5;  // closer together, and the header moves up
-  text(c, six ? 44 : 48, "Settings", 2, color::kAccent);
-  text(c, six ? 67 : 74, app.paired() ? "Paired as " + app.deviceName() : std::string("Not paired"), 1, color::kText);
-  text(c, six ? 81 : 89, hostOf(app.server()), 1, color::kDim);
-  int pitch = six ? 36 : 40, h = pitch - 6;
+  bool seven = n > 6;  // closer together, and the header moves up
+  text(c, seven ? 42 : 44, "Settings", 2, color::kAccent);
+  text(c, seven ? 60 : 67, app.paired() ? "Paired as " + app.deviceName() : std::string("Not paired"), 1, color::kText);
+  text(c, seven ? 73 : 81, hostOf(app.server()), 1, color::kDim);
+  int pitch = seven ? 31 : 36, h = seven ? 26 : 30;
   for (int i = 0; i < n; i++) {
-    int y = (six ? 105 : 120) + i * pitch;
+    int y = (seven ? 96 : 105) + i * pitch;
     bool focus = app.settingsFocus() == i;
     uint16_t col = focus ? color::kText : color::kDim;
     SettingsRow row = app.settingsRow(i);
@@ -269,12 +273,14 @@ void settings(const App& app, uint64_t nowMs, Canvas& c) {
         label = "Screen brightness";
         value = std::to_string(app.screenBrightness()) + "%";
         break;
-      case SettingsRow::DimAfter: {
-        int s = app.dimAfter();
+      case SettingsRow::DimAfter:
         label = "Dim after";
-        value = s == 0 ? "Never" : s < 60 ? std::to_string(s) + " s" : std::to_string(s / 60) + " min";
+        value = delayLabel(app.dimAfter());
         break;
-      }
+      case SettingsRow::ScreenOff:
+        label = "Screen off";
+        value = delayLabel(app.screenOff());
+        break;
       case SettingsRow::LedBrightness:
         label = "LED brightness";
         value = app.ledBrightness() ? std::to_string(app.ledBrightness()) + "%" : "Off";
@@ -288,12 +294,13 @@ void settings(const App& app, uint64_t nowMs, Canvas& c) {
     }
     if (app.editing(row)) {
       // Only the value stays lit: the knob now turns that.
-      c.fillPill(kCx, y, w - 6, h - 6, color::kBg);
-      c.fillPill(kCx + 110, y, 76, h - 8, color::kSeatSelected);
+      int vw = textWidth(value.size(), 2) + 24;
+      c.fillPill(kCx, y, w - 4, h - 4, color::kBg);
+      c.fillPill(kCx + (w - vw) / 2, y, vw, h, color::kSeatSelected);
       col = color::kDim;
     }
     c.drawText(kCx - 142, y, label, 2, col, Align::Left);
-    c.drawText(kCx + 110, y, value, 2, focus ? color::kText : color::kDim);
+    c.drawText(kCx + 143, y, value, 2, focus ? color::kText : color::kDim, Align::Right);
   }
   if (app.editing() && app.message(nowMs).empty()) text(c, 308, "Turn: change  Tap: done", 1, color::kDim);
 }

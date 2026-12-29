@@ -51,7 +51,7 @@ const char* kUsage = R"(lifesim - the TCGLense life-counter firmware core on the
 
 Options:
   --server URL        http:// base URL of a TCGLense API (or tools/mock_server.py)
-  --state-file F      where the token, the brightness and dimming settings and the
+  --state-file F      where the token, the screen and LED settings and the
                       offline game are kept (default .lifesim.json, mode 0600)
   --wifi STATE        Wi-Fi at the start: up (default), down (connecting to a saved
                       one) or portal (first-time setup, never online)
@@ -127,6 +127,7 @@ class FileStorage : public Storage {
     s.ledBrightness = doc["led_brightness"] | s.ledBrightness;
     s.screenBrightness = doc["screen_brightness"] | s.screenBrightness;
     s.dimAfter = doc["dim_after"] | s.dimAfter;
+    s.screenOff = doc["screen_off"] | s.screenOff;
   }
   void saveCredential(const std::string& token, const std::string& server, long long id,
                       const std::string& name) override {
@@ -156,6 +157,11 @@ class FileStorage : public Storage {
   void saveDimAfter(int seconds) override {
     JsonDocument doc = read();
     doc["dim_after"] = seconds;
+    write(doc);
+  }
+  void saveScreenOff(int seconds) override {
+    JsonDocument doc = read();
+    doc["screen_off"] = seconds;
     write(doc);
   }
   bool saveOfflineGame(const std::string& encoded) override {
@@ -608,7 +614,7 @@ class Sim {
            " offline_selected=" + std::to_string(app_->offlineGame().selected());
     s += " unsent=" + std::to_string(app_->unsentChanges()) + " led=" + std::to_string(app_->ledBrightness()) +
          " brightness=" + std::to_string(app_->screenBrightness()) +
-         " dim_after=" + std::to_string(app_->dimAfter());
+         " dim_after=" + std::to_string(app_->dimAfter()) + " screen_off=" + std::to_string(app_->screenOff());
     printf("%s\n", s.c_str());
     fflush(stdout);
   }

@@ -449,7 +449,7 @@ void test_ring_input_brightness_edit() {
   app.onGesture(g, 0);
   g.type = GestureType::Tap;
   g.x = g.y = 180;
-  for (SettingsRow row : {SettingsRow::ScreenBrightness, SettingsRow::DimAfter}) {
+  for (SettingsRow row : {SettingsRow::ScreenBrightness, SettingsRow::DimAfter, SettingsRow::ScreenOff}) {
     app.onKnob(1, 0);
     app.onGesture(g, 0);
     app.onKnob(1, 0);
@@ -482,22 +482,31 @@ void test_backlight_level() {
 }
 
 void test_screen_power() {
-  const uint32_t sleep = 600000;
-  for (int s : kDimAfterChoices) {
-    std::string m = "dim after " + std::to_string(s);
-    auto is = [&](ScreenPower want, uint64_t idle, bool editing = false) {
-      TEST_ASSERT_TRUE_MESSAGE(want == screenPower(idle, s, sleep, editing),
-                               (m + " at " + std::to_string(idle)).c_str());
-    };
-    uint64_t dim = s ? s * 1000 : sleep;  // never: only off
-    is(ScreenPower::On, 0);
-    is(ScreenPower::On, dim - 1);
-    is(s ? ScreenPower::Dim : ScreenPower::Off, dim);
-    is(s ? ScreenPower::Dim : ScreenPower::On, sleep - 1);
-    is(ScreenPower::Off, sleep);
-    is(ScreenPower::Off, 1ULL << 40);
-    is(ScreenPower::On, dim, true);  // not while a setting is edited
+  // Every pair of settings, also with "off" due before or together with the dimming.
+  for (int dim : kDimAfterChoices)
+    for (int off : kScreenOffChoices)
+      for (int sec : {0, 15, 30, 60, 120, 300, 600, 1800, 1000000000})
+        for (int ms : {-1, 0}) {
+          if (sec + ms < 0) continue;
+          uint64_t idle = (uint64_t)sec * 1000 + ms;
+          bool isOff = off && idle >= off * 1000ULL, isDim = dim && idle >= dim * 1000ULL;
+          ScreenPower want = isOff ? ScreenPower::Off : isDim ? ScreenPower::Dim : kOn;
+          std::string m = std::to_string(dim) + "/" + std::to_string(off) + " at " + std::to_string(idle);
+          TEST_ASSERT_TRUE_MESSAGE(want == screenPower(idle, dim, off, false), m.c_str());
+          TEST_ASSERT_TRUE_MESSAGE(kOn == screenPower(idle, dim, off, true), m.c_str());  // while editing
+        }
+  const uint64_t year = 365ULL * 86400 * 1000;
+  TEST_ASSERT_TRUE(screenPower(29999, 30, 600, false) == kOn);
+  TEST_ASSERT_TRUE(screenPower(30000, 30, 600, false) == ScreenPower::Dim);
+  TEST_ASSERT_TRUE(screenPower(600000, 30, 600, false) == ScreenPower::Off);
+  for (int dim : {60, 300}) {  // straight from on to off
+    TEST_ASSERT_TRUE(screenPower(59999, dim, 60, false) == kOn);
+    TEST_ASSERT_TRUE(screenPower(60000, dim, 60, false) == ScreenPower::Off);
   }
+  TEST_ASSERT_TRUE(screenPower(599999, 0, 600, false) == kOn);
+  TEST_ASSERT_TRUE(screenPower(600000, 0, 600, false) == ScreenPower::Off);
+  TEST_ASSERT_TRUE(screenPower(year, 30, 0, false) == ScreenPower::Dim);
+  TEST_ASSERT_TRUE(screenPower(year, 0, 0, false) == kOn);
 }
 
 int main(int, char**) {

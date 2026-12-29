@@ -181,7 +181,7 @@ void updateBacklight(uint64_t idleMs) {
   int percent;
   {
     std::lock_guard<std::mutex> l(g_mu);
-    g_power = screenPower(idleMs, g_app->dimAfter(), SLEEP_AFTER_MS, g_app->editing());
+    g_power = screenPower(idleMs, g_app->dimAfter(), g_app->screenOff(), g_app->editing());
     percent = g_app->screenBrightness();
   }
   int level = backlightLevel(g_power, percent, BACKLIGHT_MAX, BACKLIGHT_DIM);

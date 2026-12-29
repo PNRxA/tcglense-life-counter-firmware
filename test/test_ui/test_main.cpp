@@ -674,6 +674,11 @@ void test_version_on_every_screen_but_the_counters() {
   p.gesture(GestureType::Tap, 10000);
   p.both([](App& a) { a.onKnob(1, 10000); });
   p.gesture(GestureType::Tap, 10000);
+  p.check("editing the screen-off delay, toast", Screen::Settings, 10000);
+  p.check("editing the screen-off delay, hint", Screen::Settings, 20000);
+  p.gesture(GestureType::Tap, 10000);
+  p.both([](App& a) { a.onKnob(1, 10000); });
+  p.gesture(GestureType::Tap, 10000);
   p.check("editing the LED brightness, toast", Screen::Settings, 10000);
   p.check("editing the LED brightness, hint", Screen::Settings, 20000);
   p.gesture(GestureType::LongPress, 10000);
@@ -976,10 +981,10 @@ void test_battery_clear_in_settings() {
     r.pair();
     r.act(GestureType::LongPress);
     TEST_ASSERT_TRUE(r.app.screen() == Screen::Settings);
-    TEST_ASSERT_EQUAL(ring ? 6 : 5, r.app.settingsRows());
+    TEST_ASSERT_EQUAL(ring ? 7 : 6, r.app.settingsRows());
     for (int i = 0; i < r.app.settingsRows(); i++, r.knob(1))
       r.clearAll("settings, " + std::to_string(r.app.settingsRows()) + " rows, on " + std::to_string(i));
-    for (int row = 1; row <= (ring ? 3 : 2); row++) {
+    for (int row = 1; row <= (ring ? 4 : 3); row++) {
       r.knob(-10);
       r.knob(row);
       r.act(GestureType::Tap);
@@ -1012,7 +1017,7 @@ void test_settings_rows_are_apart() {
       for (int y = 0; y < 360; y++)
         for (int x = 0; x < 360; x++)
           if (at(x, y) == pill) y0 = std::min(y0, y), y1 = std::max(y1, y);
-      TEST_ASSERT_TRUE_MESSAGE(y1 - y0 >= 29, what.c_str());
+      TEST_ASSERT_TRUE_MESSAGE(y1 - y0 >= 25, what.c_str());
       for (int y : {y0 - 2, y0 - 1, y1 + 1, y1 + 2})
         for (int x = 0; x < 360; x++)
           if ((x - 180) * (x - 180) + (y - 180) * (y - 180) < 173 * 173)
@@ -1038,11 +1043,11 @@ void test_settings_rows_are_apart() {
       check(row, true);
     };
     for (int i = 0; i < r.app.settingsRows(); i++, r.knob(1)) both(i);
-    for (int row = 1; row <= (ring ? 3 : 2); row++) {
+    for (int row = 1; row <= (ring ? 4 : 3); row++) {
       r.knob(-10);
       r.knob(row);
       r.act(GestureType::Tap);
-      for (int steps : {-20, 1, 1, 1, 1, 20}) {  // every "Dim after", both ends of the others
+      for (int steps : {-20, 1, 1, 1, 1, 20}) {  // every delay, both ends of the others
         r.knob(steps);
         both(row);
       }

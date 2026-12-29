@@ -11,10 +11,10 @@ int backlightLevel(ScreenPower power, int percent, int full, int dim) {
   return power == ScreenPower::On ? on : std::min(dim, on / 2);
 }
 
-ScreenPower screenPower(uint64_t idleMs, int dimAfterSec, uint32_t sleepAfterMs, bool editing) {
+ScreenPower screenPower(uint64_t idleMs, int dimAfterSec, int offSec, bool editing) {
   if (editing) return ScreenPower::On;
-  if (idleMs >= sleepAfterMs) return ScreenPower::Off;
-  return dimAfterSec > 0 && idleMs >= (uint64_t)dimAfterSec * 1000 ? ScreenPower::Dim : ScreenPower::On;
+  auto past = [&](int sec) { return sec > 0 && idleMs >= (uint64_t)sec * 1000; };
+  return past(offSec) ? ScreenPower::Off : past(dimAfterSec) ? ScreenPower::Dim : ScreenPower::On;
 }
 
 void HapticLogic::onGesture(const Gesture& g, bool changed) {

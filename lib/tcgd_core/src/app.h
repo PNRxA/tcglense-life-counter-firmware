@@ -96,10 +96,12 @@ constexpr int kFormatCount = 4;
 int stepLife(int life, int steps);
 
 // The rows of the settings screen, top to bottom.
-enum class SettingsRow { Wifi, ScreenBrightness, DimAfter, LedBrightness, Forget, Back };
+enum class SettingsRow { Wifi, ScreenBrightness, DimAfter, ScreenOff, LedBrightness, Forget, Back };
 constexpr int kBrightnessStep = 5;        // percent per detent, screen and LEDs
 constexpr int kScreenBrightnessMin = 10;  // never dark: the screen has to show the way back
-constexpr int kDimAfterChoices[] = {15, 30, 60, 120, 300, 0};  // seconds, one per detent; 0 = never
+// Seconds, one per detent; 0 = never.
+constexpr int kDimAfterChoices[] = {15, 30, 60, 120, 300, 0};
+constexpr int kScreenOffChoices[] = {60, 120, 300, 600, 1800, 0};
 
 struct LogLine {
   std::string text;
@@ -181,11 +183,12 @@ class App {
 
   // Settings
   int settingsFocus() const { return settingsFocus_; }
-  int settingsRows() const { return cfg_.ledRing ? 6 : 5; }  // no LED row without a ring
+  int settingsRows() const { return cfg_.ledRing ? 7 : 6; }  // no LED row without a ring
   SettingsRow settingsRow(int i) const;
   int ledBrightness() const { return settings_.ledBrightness; }  // percent, live while editing
   int screenBrightness() const { return settings_.screenBrightness; }  // likewise
   int dimAfter() const { return settings_.dimAfter; }  // seconds, 0 = never; likewise
+  int screenOff() const { return settings_.screenOff; }  // likewise
   bool editing() const { return editing_.has_value(); }  // the knob changes a setting
   bool editing(SettingsRow r) const { return editing_ == r; }
 

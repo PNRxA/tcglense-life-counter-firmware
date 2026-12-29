@@ -67,8 +67,9 @@ amplifier is switched off at boot).
 5. **Back.** A **long press (~0.8 s) or a left-to-right swipe** goes back
    (game → list, new game → list). On the game list (and the pairing screen)
    a long press opens **Settings**: re-open the Wi-Fi/server setup portal,
-   screen brightness (10–100 %), dim after (15 s to 5 min, or never), LED
-   brightness (boards with a ring; 0–100 %, 0 is off), forget the pairing, back.
+   screen brightness (10–100 %), dim after (15 s to 5 min, or never),
+   screen off (1 to 30 min, or never), LED brightness (boards with a ring;
+   0–100 %, 0 is off), forget the pairing, back.
    To change a value tap it, turn the knob (brightness goes in steps of 5) and
    tap again.
 6. **Local game.** Life totals without Wi-Fi, a server or an account. The
@@ -94,10 +95,12 @@ game's screens, where the connection doesn't matter.
 
 **Screen.** The backlight runs at the brightness set in Settings, 80 % unless
 changed; the screen itself previews it as you turn. It dims after 30 seconds
-without input, or what *Dim after* says, but not while a setting is being
-changed. After 10 minutes it turns off, also with *Never*. The first touch or
-detent only wakes it. Both settings are saved when you finish changing them (or
-leave them alone for 30 s) and outlast unpairing.
+without input and turns off after 10 minutes, or what *Dim after* and *Screen
+off* say, but not while a setting is being changed. If *Screen off* isn't
+the longer one it turns off without dimming first. *Never* costs battery: with
+*Screen off* at *Never* the backlight and the LED ring stay on, dimmed or not.
+The first touch or detent only wakes it. The settings are saved when you finish
+changing them (or leave them alone for 30 s) and outlast unpairing.
 
 **Battery.** Every screen has a small battery with the charge left, in steps
 of 5 %: at the bottom beside the version, or on the life counters (a local
@@ -466,7 +469,7 @@ python3 tools/contact_sheet.py out/layouts docs/layouts.png
 
 It prints the user code and verification URL as `PAIR code=… url=…` (approve
 it in TCGLense, or with the mock's `/mock/approve`), keeps the token, the
-brightness and dimming settings and the local game in `.lifesim.json` (mode 0600), and prints one stable line per event
+screen and LED settings and the local game in `.lifesim.json` (mode 0600), and prints one stable line per event
 (the simulator and the code call a local game "offline"):
 
 ```
@@ -536,9 +539,9 @@ Exactly what ran, on 2026-12-29 (Linux host, PlatformIO 6.2.0; the live API run 
 
 | What | How | Result |
 |---|---|---|
-| Host unit tests | `pio test -e native` — 8 Unity suites over `lib/tcgd_core`: protocol + URLs + backoff, the per-seat sync engine, the App state machine (every status the contract names, both channels, no Wi-Fi, pairing), the local game (every way in, saving, menu and replace-warning taps, Wi-Fi and pairing changes under it), layout/hit-test for 1..12 seats + knob + gestures + renderer + seat colours, vibration + LED ring logic (including the flash-rate limit and a local game's ring), backlight levels and dimming, the brightness and dimming settings (also next to a saved local game) and their layout, battery level + where its indicator is drawn (also over a local game), the version on every screen but the counters, when the setup hotspot opens and closes and which requests it answers | **156/156 pass** |
-| Firmware compiles | `pio run -e jc3636k718c -e ws-knob-18` on `platformio/espressif32@8.0.0` (arduino-esp32 3.3.12), GFX Library for Arduino 1.7.0, WiFiManager 2.0.17, ArduinoJson 7.2.1 | **both build**, no warnings in this repo's code. `jc3636k718c`: RAM 52,840 B (16.1 % of 320 KB), flash 1,503,094 B (22.9 % of the 6.25 MB app slot); `ws-knob-18`: RAM 52,496 B, flash 1,490,794 B. `-t merged` writes a 1.60 MB full image |
-| Simulator vs mock server | `python3 -m unittest tools/test_tools.py` — 17 scenarios: pairing (incl. rate-limited and expired codes), start + coalesced write, long poll of an app-side change, a lost response retried byte for byte and answered `duplicate`, 503 backoff, finish (both the poll-first and the `409` path), delete, revoke → re-pair, token reuse + picking a listed game, brightness and dimming settings kept across unpairing and a restart, replay after a Wi-Fi drop composing with an app-side change, a local game before any Wi-Fi and across restarts, brightness and a local game kept together, rendering | **17/17 pass** |
+| Host unit tests | `pio test -e native` — 8 Unity suites over `lib/tcgd_core`: protocol + URLs + backoff, the per-seat sync engine, the App state machine (every status the contract names, both channels, no Wi-Fi, pairing), the local game (every way in, saving, menu and replace-warning taps, Wi-Fi and pairing changes under it), layout/hit-test for 1..12 seats + knob + gestures + renderer + seat colours, vibration + LED ring logic (including the flash-rate limit and a local game's ring), backlight levels, dimming and screen off, the screen and LED settings (also next to a saved local game) and their layout, battery level + where its indicator is drawn (also over a local game), the version on every screen but the counters, when the setup hotspot opens and closes and which requests it answers | **156/156 pass** |
+| Firmware compiles | `pio run -e jc3636k718c -e ws-knob-18` on `platformio/espressif32@8.0.0` (arduino-esp32 3.3.12), GFX Library for Arduino 1.7.0, WiFiManager 2.0.17, ArduinoJson 7.2.1 | **both build**, no warnings in this repo's code. `jc3636k718c`: RAM 52,840 B (16.1 % of 320 KB), flash 1,503,478 B (22.9 % of the 6.25 MB app slot); `ws-knob-18`: RAM 52,496 B, flash 1,491,186 B. `-t merged` writes a 1.60 MB full image |
+| Simulator vs mock server | `python3 -m unittest tools/test_tools.py` — 17 scenarios: pairing (incl. rate-limited and expired codes), start + coalesced write, long poll of an app-side change, a lost response retried byte for byte and answered `duplicate`, 503 backoff, finish (both the poll-first and the `409` path), delete, revoke → re-pair, token reuse + picking a listed game, screen and LED settings kept across unpairing and a restart, replay after a Wi-Fi drop composing with an app-side change, a local game before any Wi-Fi and across restarts, brightness and a local game kept together, rendering | **17/17 pass** |
 | Simulator vs the real TCGLense API | `tools/live_e2e.py` against the API built from `PNRxA/tcglense` branch `feat/life-counter-device` at commit `86c2eed` (SQLite, `SEED_DUMMY_DATA=true`, `LIFE_DEVICES_ENABLED=true`, port 18080), signed in as the seeded account | **13/13 steps pass**: pair (code + QR URL, preview, approve, token), the app shows the device online, start a 4-seat Commander game, a −3 turn lands as one `adjust` event, a lost answer is resent with the same `change_id` and answered `duplicate: true` (applied once), an app-side change reaches the device through the long poll in ~0.04 s, device and app deltas compose after a spell without Wi-Fi, a finish seen by the poll drops the buffered change, a write meeting a finished game gets `409 game_finished` → dropped → re-read → results, rematch, delete → back to the list, a game started in the app is listed and opened, unpair → `401` → token wiped → new code |
 | Flash script | `python3 -m unittest tools/test_flash.py` — `scripts/flash.sh --dry-run` paths, checksums, port detection, image-kind checks, constants vs the real build's `flash_args.json` | **14/14 pass** (never run against a device) |
 | CI | `.github/workflows/build.yml` runs all of the above except the live API run | see the Actions tab |
@@ -563,7 +566,8 @@ Do these in order with `pio device monitor` open (USB CDC, 115200).
    from reset and goes dark when the firmware starts, same thing.
    Later, in Settings: *Screen brightness* changes the panel as you turn, stays
    readable at 10 % and survives a restart; the screen dims after *Dim after*,
-   visibly also at 10 %, and the first detent then only wakes it.
+   visibly also at 10 %, and turns off after *Screen off*; the first detent then
+   only wakes it.
 3. **Init sequence.** Expect a stable black screen with the Wi-Fi setup text.
    Noise, a fading image or stripes: the init table (`src/st77916_init.h`)
    didn't take — compare it with the vendor demo; try a lower `LCD_SPI_HZ`.

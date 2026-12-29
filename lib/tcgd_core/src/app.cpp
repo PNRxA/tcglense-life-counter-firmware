@@ -106,13 +106,21 @@ Screen App::screen() const {
   return screen_;
 }
 
+template <int N>
+static int stepChoice(const int (&choices)[N], int value, int steps) {
+  int i = (int)(std::find(choices, choices + N, value) - choices);
+  return choices[std::max(0, std::min(N - 1, i + steps))];
+}
+
+template <int N>
+static int validChoice(const int (&choices)[N], int value, int fallback) {
+  return std::find(choices, choices + N, value) == choices + N ? fallback : value;
+}
+
 // `value` after so many detents on row `r`.
 static int stepSetting(SettingsRow r, int value, int steps) {
-  if (r == SettingsRow::DimAfter) {
-    const int n = (int)(std::end(kDimAfterChoices) - std::begin(kDimAfterChoices));
-    int i = (int)(std::find(kDimAfterChoices, kDimAfterChoices + n, value) - kDimAfterChoices);
-    return kDimAfterChoices[std::max(0, std::min(n - 1, i + steps))];
-  }
+  if (r == SettingsRow::DimAfter) return stepChoice(kDimAfterChoices, value, steps);
+  if (r == SettingsRow::ScreenOff) return stepChoice(kScreenOffChoices, value, steps);
   int lowest = r == SettingsRow::ScreenBrightness ? kScreenBrightnessMin : 0;
   return std::max(lowest, std::min(100, value + steps * kBrightnessStep));
 }
@@ -130,9 +138,8 @@ void App::begin(const StoredSettings& s, uint64_t nowMs) {
     int v = stepSetting(r, setting(r), 0);
     setting(r) = (v + kBrightnessStep / 2) / kBrightnessStep * kBrightnessStep;
   }
-  if (std::find(std::begin(kDimAfterChoices), std::end(kDimAfterChoices), settings_.dimAfter) ==
-      std::end(kDimAfterChoices))
-    settings_.dimAfter = kDimAfterDefault;
+  settings_.dimAfter = validChoice(kDimAfterChoices, settings_.dimAfter, kDimAfterDefault);
+  settings_.screenOff = validChoice(kScreenOffChoices, settings_.screenOff, kScreenOffDefault);
   editing_.reset();
   screen_ = paired() ? Screen::Picker : Screen::Pairing;
   listStale_ = true;
@@ -992,6 +999,7 @@ SettingsRow App::settingsRow(int i) const {
 int& App::setting(SettingsRow r) {
   return r == SettingsRow::ScreenBrightness ? settings_.screenBrightness
          : r == SettingsRow::DimAfter       ? settings_.dimAfter
+         : r == SettingsRow::ScreenOff      ? settings_.screenOff
                                             : settings_.ledBrightness;
 }
 
@@ -1008,6 +1016,9 @@ void App::finishEdit() {
     } else if (row == SettingsRow::DimAfter) {
       storage_.saveDimAfter(v);
       log("DIM after=" + std::to_string(v));
+    } else if (row == SettingsRow::ScreenOff) {
+      storage_.saveScreenOff(v);
+      log("SCREEN off=" + std::to_string(v));
     } else {
       storage_.saveLedBrightness(v);
       log("LED brightness=" + std::to_string(v));
@@ -1032,6 +1043,7 @@ void App::onSettingsGesture(const Gesture& g, uint64_t nowMs) {
       break;
     case SettingsRow::ScreenBrightness:
     case SettingsRow::DimAfter:
+    case SettingsRow::ScreenOff:
     case SettingsRow::LedBrightness:
       editing_ = settingsRow(settingsFocus_);
       editFrom_ = setting(*editing_);

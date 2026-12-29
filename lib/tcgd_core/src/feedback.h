@@ -19,10 +19,11 @@ enum class ScreenPower { Off, Dim, On };
 // Dimmed it is `dim`, but always well below that.
 int backlightLevel(ScreenPower power, int percent, int full, int dim);
 
-// The backlight after `idleMs` without input: dimmed after `dimAfterSec` (the
-// setting, 0 = never), off after `sleepAfterMs` in any case. Up while a setting
-// is being edited: that ends by itself, and dimming would spoil the preview.
-ScreenPower screenPower(uint64_t idleMs, int dimAfterSec, uint32_t sleepAfterMs, bool editing);
+// The backlight after `idleMs` without input: dimmed after `dimAfterSec`, off
+// after `offSec` (the settings, 0 = never); off wins, so it may never be dimmed.
+// Up while a setting is being edited: that ends by itself, and dimming would
+// spoil the preview.
+ScreenPower screenPower(uint64_t idleMs, int dimAfterSec, int offSec, bool editing);
 
 // ---- vibration --------------------------------------------------------------------
 // In rising priority: of two effects due at once, the stronger one plays.
