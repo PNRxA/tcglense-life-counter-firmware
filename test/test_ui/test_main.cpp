@@ -407,6 +407,41 @@ void test_render_every_screen() {
   TEST_ASSERT_TRUE(inked() > 1000);
 }
 
+void test_wifi_setup_shows_firmware_version() {
+  auto renderFor = [](const std::string& ver, const std::string& serverErr) {
+    FakeStorage st;
+    FakeRng rng;
+    AppConfig cfg;
+    cfg.firmware = ver;
+    App app(cfg, st, rng);
+    StoredSettings s;
+    s.server = "https://t.example";
+    app.begin(s, 0);
+    app.setPortalInfo("TCGLense-Life-ABCD", "abcdefghjk", "192.168.4.1");
+    app.setWifi(WifiState::Portal, 0);
+    if (!serverErr.empty()) app.serverRejected(serverErr, 0);
+    std::vector<uint16_t> buf(360 * 360, 0);
+    Canvas c(360, 360, buf.data());
+    renderApp(app, 0, c);
+    return buf;
+  };
+  auto a = renderFor("0.2.0", "");
+  auto b = renderFor("0.2.1", "");
+  auto e = renderFor("0.2.0", "bad URL");
+  auto empty = renderFor("", "");
+  auto bandInked = [](const std::vector<uint16_t>& buf) {
+    int n = 0;
+    for (int y = 332; y <= 340; y++)
+      for (int x = 130; x <= 230; x++)
+        if (buf[(size_t)y * 360 + x] == color::kDim) n++;
+    return n;
+  };
+  TEST_ASSERT_EQUAL_INT(0, bandInked(empty));
+  TEST_ASSERT_TRUE(bandInked(a) > 20);
+  TEST_ASSERT_TRUE(bandInked(e) > 20);
+  TEST_ASSERT_TRUE(a != b);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_layout_regions_inside_circle);
@@ -423,5 +458,6 @@ int main(int, char**) {
   RUN_TEST(test_seat_color_follows_position);
   RUN_TEST(test_render_game_highlights_selected);
   RUN_TEST(test_render_every_screen);
+  RUN_TEST(test_wifi_setup_shows_firmware_version);
   return UNITY_END();
 }

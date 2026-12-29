@@ -157,6 +157,7 @@ void bootScreen(bool brownout) {
   } else {
     g_canvas->drawText(LCD_WIDTH / 2, 200, "Starting...", 2, color::kDim);
   }
+  g_canvas->drawText(LCD_WIDTH / 2, 336, fitText("v" TCGD_FIRMWARE_VERSION, 100, 1), 1, color::kDim);
   g_display.push(g_frame);
   g_display.backlight(BACKLIGHT_DIM);
   if (brownout) delay(BROWNOUT_NOTICE_MS);
