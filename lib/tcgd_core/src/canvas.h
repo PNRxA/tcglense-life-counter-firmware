@@ -63,11 +63,17 @@ class RegionMap {
  public:
   void build(const Layout& l, int w, int h, float pad);
   bool builtFor(int seats) const { return seats_ == seats && !idx_.empty(); }
-  // colors[i] for region i; pixels in no region are left alone.
-  void paint(Canvas& c, const uint16_t* colors) const;
-  int at(int x, int y) const { return idx_[(size_t)y * w_ + x] == 255 ? -1 : idx_[(size_t)y * w_ + x]; }
+  // colors[i] for region i; pixels in no region are left alone. Region
+  // `outlined` (if any) gets a kOutline px border of `outline` inside its edges.
+  void paint(Canvas& c, const uint16_t* colors, int outlined = -1, uint16_t outline = 0) const;
+  int at(int x, int y) const {
+    uint8_t v = idx_[(size_t)y * w_ + x];
+    return v == kNone ? -1 : v & ~kEdge;
+  }
+  static constexpr float kOutline = 3.0f;
 
  private:
+  static constexpr uint8_t kNone = 255, kEdge = 0x80;  // region index, plus kEdge on its border
   int seats_ = 0, w_ = 0, h_ = 0;
   std::vector<uint8_t> idx_;
 };

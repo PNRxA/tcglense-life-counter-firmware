@@ -2,6 +2,7 @@
 // touch gestures, the canvas and the screen renderer.
 #include <unity.h>
 
+#include <algorithm>
 #include <cmath>
 #include <tuple>
 #include <string>
@@ -242,6 +243,76 @@ void test_region_map_matches_regions() {
   }
 }
 
+// WCAG contrast ratio of two RGB565 colours.
+static double luminance(uint16_t c) {
+  auto lin = [](double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+  return 0.2126 * lin((c >> 11) / 31.0) + 0.7152 * lin(((c >> 5) & 63) / 63.0) + 0.0722 * lin((c & 31) / 31.0);
+}
+static double contrast(uint16_t a, uint16_t b) {
+  double x = luminance(a), y = luminance(b);
+  return (std::max(x, y) + 0.05) / (std::min(x, y) + 0.05);
+}
+// Perceptual distance: Euclidean in OKLab, x100.
+static double colorDistance(uint16_t a, uint16_t b) {
+  auto lab = [](uint16_t c, double* o) {
+    auto lin = [](double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+    double r = lin((c >> 11) / 31.0), g = lin(((c >> 5) & 63) / 63.0), b = lin((c & 31) / 31.0);
+    double l = std::cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+    double m = std::cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    double s = std::cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    o[0] = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
+    o[1] = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
+    o[2] = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+  };
+  double x[3], y[3];
+  lab(a, x);
+  lab(b, y);
+  return 100 * std::sqrt((x[0] - y[0]) * (x[0] - y[0]) + (x[1] - y[1]) * (x[1] - y[1]) + (x[2] - y[2]) * (x[2] - y[2]));
+}
+
+void test_seat_colors_distinct() {
+  for (int i = 0; i < kMaxSeats; i++)
+    for (int j = 0; j < i; j++) {
+      std::string m = "seats " + std::to_string(j + 1) + "/" + std::to_string(i + 1);
+      // Seats side by side at some seat count: consecutive ones, and seat 1
+      // with every possible last seat.
+      double want = (j == i - 1 || j == 0) ? 9 : 5;
+      TEST_ASSERT_TRUE_MESSAGE(colorDistance(kSeatPalette[i].dim, kSeatPalette[j].dim) > want, m.c_str());
+      TEST_ASSERT_TRUE_MESSAGE(colorDistance(kSeatPalette[i].selected, kSeatPalette[j].selected) > want, m.c_str());
+    }
+  // Positions wrap instead of reading past the palette.
+  TEST_ASSERT_EQUAL_HEX16(kSeatPalette[1].dim, seatColors(kMaxSeats + 1).dim);
+  TEST_ASSERT_EQUAL_HEX16(kSeatPalette[kMaxSeats - 1].dim, seatColors(-1).dim);
+}
+
+void test_seat_colors_readable() {
+  for (int i = 0; i < kMaxSeats; i++) {
+    const SeatColors& s = kSeatPalette[i];
+    std::string m = "seat " + std::to_string(i + 1);
+    TEST_ASSERT_TRUE_MESSAGE(contrast(color::kText, s.dim) >= 4.5, m.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(contrast(color::kText, s.selected) >= 4.45, m.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(contrast(color::kSeatName, s.dim) >= 4.5, m.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(contrast(s.text, color::kCenter) >= 4.5, m.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(contrast(s.text, color::kBg) >= 4.5, m.c_str());
+    // The selected shade is clearly the brighter of the two.
+    TEST_ASSERT_TRUE_MESSAGE(luminance(s.selected) > luminance(s.dim), m.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(contrast(s.selected, s.dim) >= 1.8, m.c_str());
+  }
+  TEST_ASSERT_TRUE(contrast(color::kWarn, color::kCenter) >= 4.5);  // the pending change
+}
+
+void test_seat_color_follows_position() {
+  // The app colours by position, so a gap (a removed seat) keeps the others.
+  Canvas c(360, 360, g_buf.data());
+  DeviceGame g = makeGame(1, "v", {40, 40});
+  g.players[1].position = 4;
+  int lives[2] = {40, 40}, pend[2] = {0, 0};
+  c.fill(0);
+  renderGame(g, lives, pend, 0, c);
+  TEST_ASSERT_EQUAL_HEX16(kSeatPalette[4].dim, c.at(180, 20));
+  TEST_ASSERT_EQUAL_HEX16(kSeatPalette[0].selected, c.at(180, 340));
+}
+
 void test_render_game_highlights_selected() {
   Canvas c(360, 360, g_buf.data());
   for (int n = 1; n <= 12; n++) {
@@ -252,7 +323,7 @@ void test_render_game_highlights_selected() {
     renderGame(g, lives.data(), pend.data(), sel, c);
     Layout l = layoutFor(n);
     // Sample a point inside each region, away from its label text: selected
-    // seat uses the highlight colour, the others the seat colour.
+    // seat uses the bright shade of its colour, the others their dark tint.
     for (int i = 0; i < n; i++) {
       const SeatRegion& r = l.regions[i];
       float rr = r.rOut - 6;
@@ -262,8 +333,14 @@ void test_render_game_highlights_selected() {
         x = 180;
         y = 20;
       }
-      uint16_t want = i == sel ? color::kSeatSelected : color::kSeat;
+      uint16_t want = i == sel ? kSeatPalette[i].selected : kSeatPalette[i].dim;
       TEST_ASSERT_EQUAL_HEX16_MESSAGE(want, c.at(x, y), ("n=" + std::to_string(n)).c_str());
+      // Just inside the edge: the outline, on the selected seat only (and not
+      // when there is only one).
+      float e = r.rOut - 3;
+      x = (int)(l.cx + e * std::sin(a)), y = (int)(l.cy - e * std::cos(a));
+      TEST_ASSERT_EQUAL_HEX16_MESSAGE(i == sel && n > 1 ? color::kSeatOutline : want, c.at(x, y),
+                                      ("n=" + std::to_string(n)).c_str());
     }
   }
 }
@@ -341,6 +418,9 @@ int main(int, char**) {
   RUN_TEST(test_touch_transform);
   RUN_TEST(test_canvas_basics);
   RUN_TEST(test_region_map_matches_regions);
+  RUN_TEST(test_seat_colors_distinct);
+  RUN_TEST(test_seat_colors_readable);
+  RUN_TEST(test_seat_color_follows_position);
   RUN_TEST(test_render_game_highlights_selected);
   RUN_TEST(test_render_every_screen);
   return UNITY_END();

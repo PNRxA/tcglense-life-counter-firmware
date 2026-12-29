@@ -17,6 +17,9 @@
 #ifndef WIFI_PORTAL_TIMEOUT_S
 #define WIFI_PORTAL_TIMEOUT_S 300  // a portal opened for a failing saved network closes after this
 #endif
+#ifndef WIFI_PORTAL_TX_POWER
+#define WIFI_PORTAL_TX_POWER 34  // setup hotspot, in 0.25 dBm (34 = 8.5 dBm): the phone is next to it, and a battery sags less
+#endif
 #ifndef WATCHDOG_TIMEOUT_S
 #define WATCHDOG_TIMEOUT_S 90  // network tasks: > 25 s long poll + 40 s read timeout + slack
 #endif
@@ -31,6 +34,9 @@
 #endif
 #ifndef BACKLIGHT_DIM
 #define BACKLIGHT_DIM 120
+#endif
+#ifndef BROWNOUT_NOTICE_MS
+#define BROWNOUT_NOTICE_MS 2500  // after a low-voltage reset: show why this long before starting the radio
 #endif
 #define HTTP_CONNECT_TIMEOUT_MS 10000
 #define KNOB_SAMPLE_US 500  // both knob lines are sampled this often

@@ -30,8 +30,8 @@ device within a moment.
 | 2.4 GHz Wi-Fi | The ESP32-S3 has no 5 GHz radio. |
 | A TCGLense server with `LIFE_DEVICES_ENABLED=true` | `https://tcglense.com` by default, or your own instance. The server side is the TCGLense pull request for issue #852 (branch `feat/life-counter-device`). |
 
-The board's speaker, microphone, LED ring, haptic motor and microSD slot are
-not used (the speaker amplifier is switched off at boot).
+The board's speaker, microphone and microSD slot are not used (the speaker
+amplifier is switched off at boot).
 
 ## How it works
 
@@ -52,8 +52,11 @@ not used (the speaker amplifier is switched off at boot).
    *Format* (none / Commander / Standard / Brawl), then *Start*. The knob
    changes the highlighted field; tap a row to highlight it, tap **Start** to
    start (tapping elsewhere moves to the next field).
-4. **Play.** Every seat's total is on screen at once, the selected seat
-   highlighted. Tap a seat to select it, turn the knob to change its life
+4. **Play.** Every seat's total is on screen at once, each seat in
+   its own colour: a dark tint, or a brighter shade with a white outline for
+   the selected seat. Seats 1–6 follow the TCGLense app's seat colours
+   (orange, teal, violet, gold, blue, grey); 7–12 get their own instead of
+   repeating as the app does. Tap a seat to select it, turn the knob to change its life
    (+1 / −1 per detent). With 3+ seats a centre disc repeats the selected
    seat's name and total and shows the running change (`-3`) until it is
    sent. See [the layouts](docs/layouts.png) for 1 to 12 seats.
@@ -68,8 +71,21 @@ to be sent or the server is being retried (`RETRYING`), red = offline
 after 2 minutes without input and turns off after 10; the first touch or
 detent only wakes it.
 
+**Feel and light.** Each detent that changes something clicks, a tap ticks
+lightly, going back double-clicks and a finished game buzzes. On the game
+screen the LED ring glows in the selected seat's colour, brightening for a
+moment when life goes up and darkening when it goes down; every other LED
+turns red while offline or amber while retrying. Both follow the backlight
+and stay off during Wi-Fi setup. Build with `-DTCGD_HAPTICS=0` or
+`-DTCGD_LED_RING=0` to switch either off. The Waveshare build has vibration
+only.
+
 ### Behaviour worth knowing
 
+- **The setup hotspot transmits at reduced power** (8.5 dBm) to go easier on a
+  battery, so keep the phone close. Joining your Wi-Fi and normal use run at
+  full power. If the join fails the hotspot stays up for 5 minutes, then the
+  counter tries that Wi-Fi again at full power.
 - **Knob turns are coalesced per seat.** Turns accumulate; ~700 ms after the
   last detent on a seat (or after 2.5 s of continuous turning, or when the
   run would pass ±1000) the run is frozen into one change with a fresh
@@ -192,7 +208,7 @@ overrides it (`scripts/pio_version.py`).
 ### Flashing a release
 
 Each [GitHub release](https://github.com/PNRxA/tcglense-life-counter-firmware/releases)
-(none yet) carries, per board (`jc3636k718c`, `ws-knob-18`):
+carries, per board (`jc3636k718c`, `ws-knob-18`):
 
 | File | What it is | Flash at |
 |---|---|---|
@@ -248,7 +264,9 @@ Nothing below was checked on a device by this project. Sources (tags used in
 | Touch CST816, I²C 0x15 | SDA 9, SCL 10, RST 8 (INT 7, unused: polled) | EH, ML, XZ, LM, VR | high for pins, medium-high for the address |
 | Knob "clockwise" / "counter-clockwise" | 1 / 2, active LOW, external 10 k pull-ups | EH (logs), ML (hardware), LM, VR | high for the pins; **the sense is disputed** (the vendor's `knob.c` swaps them) |
 | Speaker amp enable | 46, driven LOW (off) | ML (schematic) | medium |
-| Unused: WS2812 ring 0, I²S DAC 3/45/42, PDM mic 4/5, microSD, DRV2605L haptic (0x5A), battery ADC 6 | | EH, ML | — |
+| LED ring, WS2812 (GRB), on the battery rail | 0 (also the BOOT strap, read at reset only) | EH, ML (schematic), LM | high for pin and type; medium for the count (ML's schematic shows 12, EH and LM drive 13, so 13 are sent) |
+| Vibration, DRV2605L at I²C 0x5A + LRA motor | the touch bus (9 / 10); no enable pin | ML (hardware + schematic), LM | high for the chip, medium-high for the motor type |
+| Unused: I²S DAC 3/45/42, PDM mic 4/5, microSD, battery ADC 6 | | EH, ML | — |
 
 - **Knob:** not a quadrature encoder and no push switch. Each detent pulls one
   of two lines LOW for one pulse (~50–80 ms; a few ms when spun fast), the
@@ -294,6 +312,13 @@ Waveshare is the JC3636K**5**18, **not** the K718: don't mix the pin maps.
   it; full-frame push speed at 40 MHz QSPI;
 - the CA bundle with ESP-IDF 5.5's `esp_crt_bundle` (same format as 4.4 by
   every source read, but never handshaken on the device);
+- that the reduced-power hotspot starts on battery (first setup without USB-C
+  was reported failing before that change; a brownout is suspected, not
+  measured);
+- LED ring: colour order, count, 3.3 V data against a battery-rail supply (stray
+  flashes), and the current (at most ~79 mA by calculation);
+- vibration: strength and crispness (the motor's rated voltage and resonant
+  frequency are not documented);
 - the captive portal on iOS/Android; Wi-Fi reconnect behaviour;
 - everything about the Waveshare board.
 
@@ -378,12 +403,12 @@ python3 tools/live_e2e.py --server http://127.0.0.1:18080 --email e2e@tcglense.t
 
 ## What has been tested
 
-Exactly what ran, on 2026-12-21 (Linux host, PlatformIO 6.2.0):
+Exactly what ran, on 2026-12-29 (Linux host, PlatformIO 6.2.0; the live API run is from 2026-12-21):
 
 | What | How | Result |
 |---|---|---|
-| Host unit tests | `pio test -e native` — 4 Unity suites over `lib/tcgd_core`: protocol + URLs + backoff, the per-seat sync engine, the App state machine (every status the contract names, both channels, offline, pairing), layout/hit-test for 1..12 seats + knob + gestures + renderer | **49/49 pass** |
-| Firmware compiles | `pio run -e jc3636k718c -e ws-knob-18` on `platformio/espressif32@8.0.0` (arduino-esp32 3.3.12), GFX Library for Arduino 1.7.0, WiFiManager 2.0.17, ArduinoJson 7.2.1 | **both build**, no warnings in this repo's code. `jc3636k718c`: RAM 50,744 B (15.5 % of 320 KB), flash 1,465,290 B (22.4 % of the 6.25 MB app slot); `ws-knob-18`: the same ±12 B. `-t merged` writes a 1.56 MB full image |
+| Host unit tests | `pio test -e native` — 5 Unity suites over `lib/tcgd_core`: protocol + URLs + backoff, the per-seat sync engine, the App state machine (every status the contract names, both channels, offline, pairing), layout/hit-test for 1..12 seats + knob + gestures + renderer + seat colours, vibration + LED ring logic | **61/61 pass** |
+| Firmware compiles | `pio run -e jc3636k718c -e ws-knob-18` on `platformio/espressif32@8.0.0` (arduino-esp32 3.3.12), GFX Library for Arduino 1.7.0, WiFiManager 2.0.17, ArduinoJson 7.2.1 | **both build**, no warnings in this repo's code. `jc3636k718c`: RAM 52,416 B (16.0 % of 320 KB), flash 1,469,406 B (22.4 % of the 6.25 MB app slot); `ws-knob-18`: the same RAM, flash 1,469,062 B. `-t merged` writes a 1.56 MB full image |
 | Simulator vs mock server | `python3 -m unittest tools/test_tools.py` — 13 scenarios: pairing (incl. rate-limited and expired codes), start + coalesced write, long poll of an app-side change, a lost response retried byte for byte and answered `duplicate`, 503 backoff, finish (both the poll-first and the `409` path), delete, revoke → re-pair, token reuse + picking a listed game, offline replay composing with an app-side change, rendering | **13/13 pass** |
 | Simulator vs the real TCGLense API | `tools/live_e2e.py` against the API built from `PNRxA/tcglense` branch `feat/life-counter-device` at commit `86c2eed` (SQLite, `SEED_DUMMY_DATA=true`, `LIFE_DEVICES_ENABLED=true`, port 18080), signed in as the seeded account | **13/13 steps pass**: pair (code + QR URL, preview, approve, token), the app shows the device online, start a 4-seat Commander game, a −3 turn lands as one `adjust` event, a lost answer is resent with the same `change_id` and answered `duplicate: true` (applied once), an app-side change reaches the device through the long poll in ~0.04 s, device and app deltas compose after an offline spell, a finish seen by the poll drops the buffered change, a write meeting a finished game gets `409 game_finished` → dropped → re-read → results, rematch, delete → back to the list, a game started in the app is listed and opened, unpair → `401` → token wiped → new code |
 | Flash script | `python3 -m unittest tools/test_flash.py` — `scripts/flash.sh --dry-run` paths, checksums, port detection, image-kind checks, constants vs the real build's `flash_args.json` | **14/14 pass** (never run against a device) |
@@ -410,7 +435,9 @@ Do these in order with `pio device monitor` open (USB CDC, 115200).
    Noise, a fading image or stripes: the init table (`src/st77916_init.h`)
    didn't take — compare it with the vendor demo; try a lower `LCD_SPI_HZ`.
 4. **Colour order and inversion.** On the game screen the selected seat is
-   blue (RGB 18,110,150), the status ring green, the pending change amber.
+   its own colour with a white outline: seat 1 orange-red (RGB 164,56,3),
+   seat 2 teal, seat 3 violet, seat 4 gold, seat 5 blue. The status ring is
+   green, the pending change amber.
    Red/blue swapped → colour order (BGR); everything negative (white
    background) → inversion: the table's `0x21` (INVON) vs `0x20`.
 5. **Orientation and centring.** Text upright and the status ring an even
@@ -439,7 +466,16 @@ Do these in order with `pio device monitor` open (USB CDC, 115200).
     total in the app: the device follows within ~1 s.
 13. **Long run.** Leave it on a game for an hour: no watchdog resets
     (`WATCHDOG_TIMEOUT_S`), heap stable (log), the app keeps showing it online.
-14. **Speaker silent, LED ring off** (GPIO 46 low; the ring isn't driven).
+14. **Speaker silent** (GPIO 46 low).
+15. **Vibration.** The log says `vibration driver ok`, and detents feel crisp.
+    Weak or buzzy: try open-loop drive (DRV2605L register 0x1D, bit 0).
+16. **LED ring.** It matches the selected seat's colour (red and green swapped:
+    colour order), all LEDs light, none flash at random, and it is dark during
+    Wi-Fi setup.
+17. **On battery.** Unplug USB-C and do the first-time setup (flash the full
+    image to get back to it), then spin the knob fast with the ring lit: no
+    restarts. After a restart caused by a sagging supply the screen says
+    "Restarted: low voltage".
 
 Please report what you find (and fix this README and `src/board_pins.h`) so
 the assumptions above become facts.
@@ -453,6 +489,7 @@ the assumptions above become facts.
 | "Getting a pairing code…" forever, `RETRYING` | The server URL (Settings shows it) or the server lacks `LIFE_DEVICES_ENABLED=true` (the routes then 404). |
 | Pairing code rejected in TCGLense | Codes expire after 10 minutes — tap the screen once the countdown says expired for a new one. A printer's pairing page doesn't take life-counter codes. |
 | "This device was removed - pair it again" | The device was unpaired in TCGLense, or the password was reset. Approve the new code. |
+| First-time setup won't start on battery | If the screen says "Restarted: low voltage", the battery can't hold up the radio: charge it, or do the first setup on USB-C. Later boots with saved Wi-Fi need less. |
 | TLS errors in the log | A self-hosted HTTPS server needs a certificate from a public CA (Let's Encrypt is fine). Use `http://` on a LAN otherwise. |
 | Want to start over | Settings → *Forget pairing* (also remove the device in TCGLense), Settings → *Wi-Fi & server*, or flash the full image (wipes NVS). |
 
@@ -461,11 +498,12 @@ the assumptions above become facts.
 ```
 src/                 Arduino glue: board_pins.h (THE pin map), display (ST77916 QSPI),
                      touch (CST816), knob (esp_timer sampling), HTTPS transport,
-                     NVS storage, WiFiManager portal, main (tasks + UI loop)
+                     NVS storage, WiFiManager portal, haptics (DRV2605L), leds
+                     (WS2812 ring), main (tasks + UI loop)
 lib/tcgd_core/       pure C++ (no Arduino): protocol, game_sync (coalescing,
                      change_id, retries), app (state machine), layout (1..12
-                     seats + hit-test), input (knob, gestures), canvas + screens
-                     (the renderer), backoff, url, font
+                     seats + hit-test), input (knob, gestures), feedback (what the
+                     motor and LEDs do), canvas + screens (the renderer), backoff, url, font
 lib/qrcodegen/       Project Nayuki's QR Code generator (C), vendored, MIT
 test/                Unity suites for lib/tcgd_core (pio test -e native)
 tools/               sim/ (lifesim), build_sim.sh, mock_server.py, simdriver.py,

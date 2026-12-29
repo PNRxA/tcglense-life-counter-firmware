@@ -26,9 +26,12 @@
 #include "canvas.h"
 #include "config.h"
 #include "display.h"
+#include "feedback.h"
+#include "haptics.h"
 #include "https_transport.h"
 #include "input.h"
 #include "knob.h"
+#include "leds.h"
 #include "screens.h"
 #include "storage.h"
 #include "touch.h"
@@ -54,6 +57,10 @@ WifiSetup g_wifi;
 Display g_display;
 Touch g_touch;
 Knob g_knob;
+Haptics g_haptics;
+HapticLogic g_hapticLogic;
+LedRing g_leds;
+RingLogic g_ringLogic;
 GestureClassifier g_gestures;
 TouchTransform g_touchMap;
 
@@ -134,6 +141,40 @@ void netTask(void* p) {
   }
 }
 
+// ---- boot ---------------------------------------------------------------------------
+
+const char* resetReasonName(esp_reset_reason_t r) {
+  switch (r) {
+    case ESP_RST_POWERON: return "power on";
+    case ESP_RST_SW: return "software restart";
+    case ESP_RST_PANIC: return "crash";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT: return "watchdog";
+    case ESP_RST_BROWNOUT: return "BROWNOUT (supply voltage too low)";
+    case ESP_RST_USB: return "USB";
+    default: return "other";
+  }
+}
+
+// Something on the screen before the radio starts: on a battery there is no
+// serial log, and a reset while Wi-Fi comes up would otherwise look like a
+// dead device. Dim, so the backlight adds little to the radio's start-up load.
+void bootScreen(bool brownout) {
+  if (g_frame == nullptr) return;
+  g_canvas->fill(color::kBg);
+  g_canvas->drawText(LCD_WIDTH / 2, 150, "TCGLense", 4, color::kAccent);
+  if (brownout) {
+    g_canvas->drawText(LCD_WIDTH / 2, 200, "Restarted: low voltage", 2, color::kWarn);
+    g_canvas->drawText(LCD_WIDTH / 2, 230, "Charge it or plug in USB-C", 1, color::kText);
+  } else {
+    g_canvas->drawText(LCD_WIDTH / 2, 200, "Starting...", 2, color::kDim);
+  }
+  g_display.push(g_frame);
+  g_display.backlight(BACKLIGHT_DIM);
+  if (brownout) delay(BROWNOUT_NOTICE_MS);
+}
+
 // ---- UI loop helpers --------------------------------------------------------------------
 
 uint64_t g_lastInputMs = 0;
@@ -171,9 +212,48 @@ void pollInputs(uint64_t now) {
   std::lock_guard<std::mutex> l(g_mu);
   if (g.type != GestureType::None && !swallow) {
     log_i("gesture %s at %d,%d", gestureName(g.type), g.x, g.y);
+    uint32_t rev = g_app->revision();
     g_app->onGesture(g, now);
+    g_hapticLogic.onGesture(g, g_app->revision() != rev);
   }
-  if (steps != 0) g_app->onKnob(steps, now);
+  if (steps != 0) {
+    uint32_t rev = g_app->revision();
+    g_app->onKnob(steps, now);
+    g_hapticLogic.onKnob(g_app->revision() != rev);
+  }
+}
+
+// The motor and the LED ring. Both stay off until the device has been online
+// once and whenever the setup hotspot is open: that is when the radio draws
+// the most, and they run off the same battery.
+void feedback(uint64_t now) {
+  ScreenPower power = g_backlight >= BACKLIGHT_ON ? ScreenPower::On
+                      : g_backlight > 0           ? ScreenPower::Dim
+                                                  : ScreenPower::Off;
+  HapticEffect effect;
+  RingInput in;
+  {
+    std::lock_guard<std::mutex> l(g_mu);
+    Screen screen = g_app->screen();
+    in.allowed = g_app->everOnline() && g_app->wifi() != WifiState::Portal;
+    in.power = power;
+    in.offline = g_app->wifi() != WifiState::Up;
+    in.retrying = g_app->backingOff(now);
+    const GameSync* s = screen == Screen::Game ? g_app->openSync() : nullptr;
+    int seat = s && s->hasGame() ? g_app->selectedSeatIndex() : -1;
+    if (seat >= 0) {
+      in.inGame = true;
+      in.seatColor = seatColors(s->game().players[seat].position).selected;
+      in.gameId = g_app->openGameId();
+      in.seatId = g_app->selectedPlayer();
+      in.life = s->displayLife(seat);
+    }
+    effect = g_hapticLogic.update(in.allowed, power, screen, now);
+  }
+  g_haptics.play(effect);
+  LedColor px[kMaxRingLeds];
+  g_ringLogic.update(in, now, px, g_leds.count());
+  g_leds.show(px, now);
 }
 
 }  // namespace
@@ -181,6 +261,8 @@ void pollInputs(uint64_t now) {
 void setup() {
   Serial.begin(115200);
   log_i("TCGLense life counter %s on %s", TCGD_FIRMWARE_VERSION, BOARD_NAME);
+  esp_reset_reason_t reset = esp_reset_reason();
+  log_i("reset reason %d: %s", (int)reset, resetReasonName(reset));
   if (PIN_AMP_ENABLE >= 0) {
     pinMode(PIN_AMP_ENABLE, OUTPUT);  // no audio: keep the speaker amplifier off
     digitalWrite(PIN_AMP_ENABLE, LOW);
@@ -193,8 +275,11 @@ void setup() {
         (unsigned)ESP.getFreeHeap());
   g_canvas = new Canvas(LCD_WIDTH, LCD_HEIGHT, g_frame);
 
+  g_leds.begin();  // off: the LEDs keep their colour through a reset
   if (!g_display.begin()) log_e("display init failed");
+  bootScreen(reset == ESP_RST_BROWNOUT);
   if (!g_touch.begin()) log_e("touch I2C init failed");
+  g_haptics.begin();  // on the touch bus
   if (!g_knob.begin()) log_e("knob timer failed");
   g_touchMap.swapXY = TP_SWAP_XY;
   g_touchMap.invertX = TP_INVERT_X;
@@ -291,5 +376,6 @@ void loop() {
   // Dim, then switch the backlight off, after a while without input.
   uint64_t idle = now - g_lastInputMs;
   setBacklight(idle >= SLEEP_AFTER_MS ? 0 : idle >= DIM_AFTER_MS ? BACKLIGHT_DIM : BACKLIGHT_ON);
+  feedback(now);
   delay(10);
 }

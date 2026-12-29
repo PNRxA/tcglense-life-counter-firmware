@@ -379,6 +379,39 @@ void test_offline_buffers_and_replays() {
   TEST_ASSERT_TRUE(q.body.find("\"delta\":-3") != std::string::npos);
 }
 
+// revision() moving is what makes a detent click (src/main.cpp).
+void test_revision_moves_only_when_a_detent_does_something() {
+  Rig r;
+  auto moved = [&](int steps) {
+    uint32_t before = r.app.revision();
+    r.app.onKnob(steps, r.now);
+    return r.app.revision() != before;
+  };
+  r.openGame42();
+  TEST_ASSERT_TRUE(moved(-1));  // a life change
+  r.gesture(GestureType::LongPress);
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Picker);
+  moved(20);
+  TEST_ASSERT_FALSE(moved(1));  // the end of the list
+  r.tap(180, 180);
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::NewGame);
+  r.tap(180, kFormRowY[0]);
+  moved(-20);
+  TEST_ASSERT_TRUE(moved(1));
+  moved(20);
+  TEST_ASSERT_EQUAL(12, r.app.form().players);
+  TEST_ASSERT_FALSE(moved(1));  // the limit
+  r.app.onKnob(-8, r.now);
+  for (int row = 1; row <= 2; row++) {
+    r.tap(180, kFormRowY[row]);
+    TEST_ASSERT_EQUAL(row, (int)r.app.form().focus);
+    TEST_ASSERT_TRUE(moved(1));  // life, format
+  }
+  r.tap(180, 20);  // off the rows: on to the next field
+  TEST_ASSERT_EQUAL((int)NewGameForm::Start, (int)r.app.form().focus);
+  TEST_ASSERT_FALSE(moved(1));
+}
+
 void test_new_game_form_and_start_not_resent() {
   Rig r;
   r.expect(Channel::Main, "GET", "/games?limit=12");
@@ -468,6 +501,7 @@ int main(int, char**) {
   RUN_TEST(test_401_anywhere_wipes_and_repairs);
   RUN_TEST(test_answer_from_old_credential_is_ignored);
   RUN_TEST(test_offline_buffers_and_replays);
+  RUN_TEST(test_revision_moves_only_when_a_detent_does_something);
   RUN_TEST(test_new_game_form_and_start_not_resent);
   RUN_TEST(test_start_429_is_retried);
   RUN_TEST(test_back_keeps_draining_and_settings);
