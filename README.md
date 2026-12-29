@@ -40,8 +40,8 @@ See also [the game screen for 1 to 12 seats](docs/layouts.png).
    scripts/flash.sh --board ws-knob-18    # Waveshare board
    ```
 
-   This writes the full image, which wipes any saved Wi-Fi and pairing. To
-   update a counter and keep them, add `--app-only`.
+   This writes the full image, which wipes any saved Wi-Fi, pairing, settings
+   and local game. To update a counter and keep them, add `--app-only`.
 2. **Set up Wi-Fi.** Join the hotspot shown on the counter
    (`TCGLense-Life-XXXX`) from your phone, pick your Wi-Fi and check the server
    URL.
@@ -56,7 +56,7 @@ See also [the game screen for 1 to 12 seats](docs/layouts.png).
 | Turn the knob | Change the selected seat's life, scroll a list or change a value |
 | Tap | Select a seat, open a game or confirm |
 | Long press (about 0.8 s) or swipe right | Go back |
-| Long press on the game list or pairing screen | Open Settings |
+| Long press on the game list, the pairing screen or the first Wi-Fi setup screen | Open Settings |
 | Tap *Local game* | Play without Wi-Fi or an account; saved on the counter, never uploaded |
 
 The ring around the edge of the screen shows the status:
