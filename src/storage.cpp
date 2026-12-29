@@ -23,6 +23,7 @@ void NvsStorage::load(StoredSettings& s, std::string& apPassword) {
   s.deviceName = getStr(p, "dname");
   s.offlineGame = getStr(p, "offgame");
   apPassword = getStr(p, "appass");
+  s.ledBrightness = p.getInt("ledpct", s.ledBrightness);
   p.end();
 }
 
@@ -60,6 +61,13 @@ bool NvsStorage::saveOfflineGame(const std::string& encoded) {
   bool ok = p.putString("offgame", encoded.c_str()) == encoded.size();  // commits
   p.end();
   return ok;
+}
+
+void NvsStorage::saveLedBrightness(int percent) {
+  Preferences p;
+  if (!p.begin(kNs, false)) return;
+  p.putInt("ledpct", percent);
+  p.end();
 }
 
 void NvsStorage::saveApPassword(const std::string& pw) {

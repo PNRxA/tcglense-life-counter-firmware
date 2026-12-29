@@ -25,9 +25,14 @@ struct Rig {
   std::vector<std::string> logs;
   App app;
   uint64_t now = 100000;
-  // `saved`: the offline game found in flash.
-  Rig(bool paired, WifiState wifi, const std::string& saved = "")
-      : app(AppConfig(), storage, rng, [this](const std::string& s) { logs.push_back(s); }) {
+  static AppConfig config() {
+    AppConfig c;
+    c.ledRing = true;
+    return c;
+  }
+  // `saved`, `led`: the offline game and the LED brightness found in flash.
+  Rig(bool paired, WifiState wifi, const std::string& saved = "", int led = kLedBrightnessDefault)
+      : app(config(), storage, rng, [this](const std::string& s) { logs.push_back(s); }) {
     StoredSettings s;
     s.server = kServer;
     if (paired) {
@@ -35,6 +40,7 @@ struct Rig {
       s.tokenServer = kServer;
     }
     s.offlineGame = storage.offline = saved;
+    s.ledBrightness = led;
     app.begin(s, now);
     app.setWifi(wifi, now);
   }
@@ -696,12 +702,54 @@ void test_kept_through_wipe_and_server_change() {
   Rig f(true, WifiState::Up, "1;20;0;20,13");
   f.back(GestureType::LongPress);
   f.on(Screen::Settings);
-  f.knob(1);
+  f.knob(2);
+  TEST_ASSERT_TRUE(f.app.settingsRow(f.app.settingsFocus()) == SettingsRow::Forget);
   f.tap();
   TEST_ASSERT_FALSE(f.app.paired());
   TEST_ASSERT_EQUAL_STRING("1;20;0;20,13", f.storage.offline.c_str());
   f.button();
   f.on(Screen::OfflineMenu);
+}
+
+// The two settings that outlive the pairing don't get in each other's way.
+void test_brightness_and_game_are_kept_side_by_side() {
+  Rig a(true, WifiState::Up, "1;20;1;20,13");
+  a.list({42});
+  auto settings = [](Rig& r) { r.back(GestureType::LongPress); };
+  settings(a);
+  a.on(Screen::Settings);
+  a.knob(1);
+  a.tap();
+  a.knob(-3);
+  TEST_ASSERT_TRUE(a.app.editingBrightness());
+  // The hotspot opens, and the game is resumed before the edit was finished.
+  a.app.setWifi(WifiState::Portal, a.now);
+  a.button();
+  a.on(Screen::OfflineMenu);
+  a.tap(180, kOfflineMenuRows[0].y);
+  a.on(Screen::OfflineGame);
+  a.knob(-2);  // the seat's total, not the brightness
+  TEST_ASSERT_EQUAL(10, a.app.ledBrightness());
+  TEST_ASSERT_EQUAL_STRING("20,11", a.lives().c_str());
+  a.tick(3000);
+  TEST_ASSERT_FALSE(a.app.editingBrightness());
+  TEST_ASSERT_EQUAL(1, a.storage.ledSaves);
+  TEST_ASSERT_EQUAL(10, a.storage.led);
+  TEST_ASSERT_EQUAL_STRING("1;20;1;20,11", a.storage.offline.c_str());
+
+  Rig b(true, WifiState::Up, a.storage.offline, a.storage.led);
+  TEST_ASSERT_EQUAL(10, b.app.ledBrightness());
+  TEST_ASSERT_EQUAL_STRING("20,11", b.lives().c_str());
+  // Neither goes with the pairing or the server.
+  settings(b);
+  b.knob(2);
+  TEST_ASSERT_TRUE(b.app.settingsRow(b.app.settingsFocus()) == SettingsRow::Forget);
+  b.tap();
+  TEST_ASSERT_FALSE(b.app.paired());
+  b.app.setServer("https://other.example", b.now);
+  TEST_ASSERT_EQUAL(10, b.app.ledBrightness());
+  TEST_ASSERT_EQUAL_STRING("20,11", b.lives().c_str());
+  TEST_ASSERT_EQUAL(0, b.storage.ledSaves + b.storage.offlineTries);
 }
 
 void test_running_change_clears() {
@@ -743,6 +791,7 @@ int main(int, char**) {
   RUN_TEST(test_server_game_drains_without_polling);
   RUN_TEST(test_poll_answer_and_resume_polling);
   RUN_TEST(test_kept_through_wipe_and_server_change);
+  RUN_TEST(test_brightness_and_game_are_kept_side_by_side);
   RUN_TEST(test_running_change_clears);
   return UNITY_END();
 }

@@ -193,6 +193,7 @@ void test_200_without_parsable_game() {
   r.s.nextWrite(1000, w);
   TEST_ASSERT_TRUE(r.s.onWriteResponse(w, resp(200, "{}"), 1100) == WriteVerdict::AppliedNoGame);
   TEST_ASSERT_FALSE(r.s.anyPending());  // a 200 means it applied
+  TEST_ASSERT_EQUAL(39, r.s.displayLife(0));  // and the total doesn't jump back meanwhile
 }
 
 void test_drop_after_12h_from_first_send() {
@@ -252,6 +253,46 @@ void test_stale_response_does_not_clear_new_change() {
   TEST_ASSERT_EQUAL(37, r.s.displayLife(0));
 }
 
+// Totals reported while a change is sent but unanswered may or may not include it.
+void test_unanswered_change_is_not_counted_twice() {
+  Rig r;
+  r.s.turn(101, 1, 0);
+  // Not sent yet: the server can't have it, so its totals are taken.
+  r.s.tick(1000);
+  r.s.adopt(makeGame(42, "v2", {30, 40, 40, 40}));
+  TEST_ASSERT_EQUAL(31, r.s.displayLife(0));
+  WriteRequest a, b;
+  TEST_ASSERT_TRUE(r.s.nextWrite(1000, a));
+  r.s.adopt(makeGame(42, "v3", {31, 39, 40, 40}));
+  TEST_ASSERT_EQUAL(31, r.s.displayLife(0));
+  TEST_ASSERT_EQUAL(39, r.s.displayLife(1));  // the other seats are current
+  TEST_ASSERT_EQUAL_STRING("v3", r.s.game().version.c_str());
+  // Its answer is lost. Another seat's answer may include it too.
+  r.s.onWriteResponse(a, resp(-1), 2000);
+  r.s.turn(102, -2, 2000);
+  r.s.tick(3000);
+  TEST_ASSERT_TRUE(r.s.nextWrite(3000, b));
+  if (b.playerId == 101) {
+    r.s.onWriteResponse(b, resp(-1), 3000);
+    TEST_ASSERT_TRUE(r.s.nextWrite(3000, b));
+  }
+  TEST_ASSERT_EQUAL(102, (int)b.playerId);
+  r.s.onWriteResponse(b, resp(200, lifeOk(gameJson(42, "v4", {31, 37, 40, 40}))), 3100);
+  TEST_ASSERT_EQUAL(31, r.s.displayLife(0));
+  TEST_ASSERT_EQUAL(37, r.s.displayLife(1));
+  // The retry settles it, with whatever happened in the app meanwhile.
+  TEST_ASSERT_TRUE(r.s.nextWrite(4000, a));
+  r.s.onWriteResponse(a, resp(200, lifeOk(gameJson(42, "v5", {26, 37, 40, 40}), true)), 4100);
+  TEST_ASSERT_EQUAL(26, r.s.displayLife(0));
+  TEST_ASSERT_FALSE(r.s.anyPending());
+  // A finished game is final: its totals are taken as they are.
+  r.s.turn(101, 1, 5000);
+  r.s.tick(6000);
+  TEST_ASSERT_TRUE(r.s.nextWrite(6000, a));
+  r.s.adopt(makeGame(42, "v6", {27, 0, 0, 0}, "finished"));
+  TEST_ASSERT_EQUAL(27, r.s.displayLife(0));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_change_ids);
@@ -268,5 +309,6 @@ int main(int, char**) {
   RUN_TEST(test_drop_after_12h_from_first_send);
   RUN_TEST(test_adopt_finished_or_seat_removed);
   RUN_TEST(test_stale_response_does_not_clear_new_change);
+  RUN_TEST(test_unanswered_change_is_not_counted_twice);
   return UNITY_END();
 }

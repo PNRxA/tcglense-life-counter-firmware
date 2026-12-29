@@ -37,6 +37,8 @@ class Transport {
   virtual HttpResponse send(const HttpRequest& req, uint32_t timeoutMs) = 0;
 };
 
+constexpr int kLedBrightnessDefault = 25;  // percent
+
 // What lives in flash. Wi-Fi credentials are kept by the Wi-Fi stack itself.
 struct StoredSettings {
   std::string server;       // normalised base URL
@@ -45,6 +47,7 @@ struct StoredSettings {
   long long deviceId = 0;
   std::string deviceName;
   std::string offlineGame;  // OfflineGame::encode() (empty = none); not tied to any server
+  int ledBrightness = kLedBrightnessDefault;  // LED ring, percent; not tied to the pairing
 };
 
 class Storage {
@@ -53,10 +56,11 @@ class Storage {
   // Must be durable when it returns: the token is shown exactly once.
   virtual void saveCredential(const std::string& token, const std::string& server, long long deviceId,
                               const std::string& name) = 0;
-  // Leaves the offline game alone.
+  // Leaves the offline game and the LED brightness alone.
   virtual void clearCredential() = 0;
   // Replaces the one saved offline game. False if it could not be stored.
   virtual bool saveOfflineGame(const std::string& encoded) = 0;
+  virtual void saveLedBrightness(int percent) = 0;
 };
 
 class Rng {

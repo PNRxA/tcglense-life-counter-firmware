@@ -278,6 +278,7 @@ void setup() {
   AppConfig cfg;
   cfg.model = BOARD_MODEL;
   cfg.firmware = TCGD_FIRMWARE_VERSION;
+  cfg.ledRing = g_leds.enabled();
   g_app = new App(cfg, g_storage, g_rng, appLog);
   g_app->begin(s, nowMs());
   g_app->setPortalInfo(g_apSsid, g_apPassword, "192.168.4.1");

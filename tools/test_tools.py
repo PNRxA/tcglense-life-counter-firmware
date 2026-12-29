@@ -166,6 +166,60 @@ class EndToEnd(unittest.TestCase):
         s.next_line("APPROVED", 20)  # auto-approved again
         self.assertTrue(os.path.exists(self.state_file))
 
+    def test_led_brightness_survives_restart_and_unpairing(self):
+        m, s, gid = self.paired_in_game()
+        for c in ("back", "expect-screen picker", "long", "expect-screen settings", "knob 1", "tap 180 180", "knob -4"):
+            s.cmd(c)
+        self.assertNotIn("led_brightness", open(self.state_file).read())  # only when done
+        s.cmd("tap 180 180")
+        s.next_line("LED brightness=5", 5)
+        s.cmd("back")
+        m.post("/mock/revoke")
+        s.next_line("UNAUTHORIZED", 30)
+        s.next_line("APPROVED", 20)
+        s.close()
+        self.assertEqual(os.stat(self.state_file).st_mode & 0o777, 0o600)
+        s2 = simdriver.Sim(m.url, self.state_file)
+        self.addCleanup(s2.close)
+        s2.next_line("GAMES", 15)
+        s2.cmd("state")
+        self.assertEqual(fields(s2.next_line("STATE", 5))["led"], "5")
+
+    def test_led_brightness_and_offline_game_survive_together(self):
+        def kept():
+            with open(self.state_file) as f:
+                return json.load(f)
+
+        m, s, gid = self.paired_in_game()
+        s.cmd("back")
+        s.cmd("offline-new 2 20")
+        s.cmd("turn 1 -5")
+        s.cmd("back")
+        s.next_line("OFFLINE_SAVED lives=20,15", 5)
+        for c in ("expect-screen picker", "long", "expect-screen settings", "knob -9", "knob 1", "tap 180 180",
+                  "knob 3", "tap 180 180"):
+            s.cmd(c)
+        s.next_line("LED brightness=40", 5)
+        self.assertEqual(kept()["offline_game"], "1;20;1;20,15")
+        self.assertIn("token", kept())
+        s.close()
+        # Both are back, each saved without losing the other, and outlast the pairing.
+        s = simdriver.Sim(m.url, self.state_file)
+        self.addCleanup(s.close)
+        s.next_line("OFFLINE_LOADED seats=2 lives=20,15", 5)
+        s.next_line("GAMES", 15)
+        s.cmd("offline-resume")
+        s.cmd("knob 1")
+        s.cmd("state")
+        st = fields(s.next_line("STATE", 5))
+        self.assertEqual((st["led"], st["offline_lives"]), ("40", "20,16"))
+        s.cmd("back")
+        s.next_line("OFFLINE_SAVED lives=20,16", 5)
+        m.post("/mock/revoke")
+        s.next_line("UNAUTHORIZED", 30)
+        s.close()
+        self.assertEqual((kept()["led_brightness"], kept()["offline_game"]), (40, "1;20;1;20,16"))
+
     def test_token_is_reused_and_games_listed(self):
         m, s, gid = self.paired_in_game()
         s.close()

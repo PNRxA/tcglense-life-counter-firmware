@@ -50,8 +50,8 @@ const char* kUsage = R"(lifesim - the TCGLense life-counter firmware core on the
 
 Options:
   --server URL        http:// base URL of a TCGLense API (or tools/mock_server.py)
-  --state-file F      where the device token and the offline game are kept
-                      (default .lifesim.json, mode 0600)
+  --state-file F      where the token, the LED brightness and the offline game are
+                      kept (default .lifesim.json, mode 0600)
   --wifi STATE        Wi-Fi at the start: up (default), down (connecting to a saved
                       one) or portal (first-time setup, never online)
   --script S          commands separated by ';' or newlines
@@ -115,56 +115,51 @@ class FileStorage : public Storage {
  public:
   explicit FileStorage(std::string path) : path_(std::move(path)) {}
   void load(StoredSettings& s) {
-    std::ifstream f(path_);
-    if (!f) return;
-    std::stringstream ss;
-    ss << f.rdbuf();
-    JsonDocument doc;
-    if (deserializeJson(doc, ss.str())) return;
-    kept_.token = doc["token"] | "";
-    kept_.tokenServer = doc["token_server"] | "";
-    kept_.deviceId = doc["device_id"] | 0LL;
-    kept_.deviceName = doc["name"] | "";
-    kept_.offlineGame = doc["offline_game"] | "";
-    s = kept_;
+    JsonDocument doc = read();
+    s.token = doc["token"] | "";
+    s.tokenServer = doc["token_server"] | "";
+    s.deviceId = doc["device_id"] | 0LL;
+    s.deviceName = doc["name"] | "";
+    s.offlineGame = doc["offline_game"] | "";
+    s.ledBrightness = doc["led_brightness"] | s.ledBrightness;
   }
   void saveCredential(const std::string& token, const std::string& server, long long id,
                       const std::string& name) override {
-    kept_.token = token;
-    kept_.tokenServer = server;
-    kept_.deviceId = id;
-    kept_.deviceName = name;
-    write();
+    JsonDocument doc = read();
+    doc["token"] = token;
+    doc["token_server"] = server;
+    doc["device_id"] = id;
+    doc["name"] = name;
+    write(doc);
   }
   void clearCredential() override {
-    std::string game = kept_.offlineGame;
-    kept_ = StoredSettings();
-    kept_.offlineGame = game;
-    write();
+    JsonDocument doc = read();
+    for (const char* k : {"token", "token_server", "device_id", "name"}) doc.remove(k);
+    if (doc.size() == 0) unlink(path_.c_str());
+    else write(doc);
+  }
+  void saveLedBrightness(int percent) override {
+    JsonDocument doc = read();
+    doc["led_brightness"] = percent;
+    write(doc);
   }
   bool saveOfflineGame(const std::string& encoded) override {
-    kept_.offlineGame = encoded;
-    return write();
+    JsonDocument doc = read();
+    doc["offline_game"] = encoded;
+    return write(doc);
   }
-  void forget() {
-    kept_ = StoredSettings();
-    write();
-  }
+  void forget() { unlink(path_.c_str()); }
 
  private:
-  bool write() {
-    if (kept_.token.empty() && kept_.offlineGame.empty()) {
-      unlink(path_.c_str());
-      return true;
-    }
+  JsonDocument read() const {
     JsonDocument doc;
-    if (!kept_.token.empty()) {
-      doc["token"] = kept_.token;
-      doc["token_server"] = kept_.tokenServer;
-      doc["device_id"] = kept_.deviceId;
-      doc["name"] = kept_.deviceName;
-    }
-    if (!kept_.offlineGame.empty()) doc["offline_game"] = kept_.offlineGame;
+    std::ifstream f(path_);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    if (deserializeJson(doc, ss.str())) doc.clear();
+    return doc;
+  }
+  bool write(const JsonDocument& doc) const {
     std::string out;
     serializeJson(doc, out);
     std::string tmp = path_ + ".tmp";
@@ -178,7 +173,6 @@ class FileStorage : public Storage {
   }
 
   std::string path_;
-  StoredSettings kept_;  // what is in the file
 };
 
 std::string trim(const std::string& s) {
@@ -268,6 +262,7 @@ class Sim {
     AppConfig cfg;
     cfg.model = "lifesim";
     cfg.firmware = TCGD_FIRMWARE_VERSION;
+    cfg.ledRing = true;
     app_.reset(new App(cfg, storage_, rng_, [this](const std::string& s) { onLog(s); }));
     StoredSettings st;
     storage_.load(st);
@@ -589,7 +584,7 @@ class Sim {
     if (app_->offlineOpen() && app_->offlineGame().exists())
       s += " offline_lives=" + app_->offlineGame().lives() +
            " offline_selected=" + std::to_string(app_->offlineGame().selected());
-    s += " unsent=" + std::to_string(app_->unsentChanges());
+    s += " unsent=" + std::to_string(app_->unsentChanges()) + " led=" + std::to_string(app_->ledBrightness());
     printf("%s\n", s.c_str());
     fflush(stdout);
   }

@@ -55,12 +55,17 @@ struct LedColor {
   bool operator==(const LedColor& o) const { return r == o.r && g == o.g && b == o.b; }
 };
 
-// Brightness = r + g + b of one LED (each 0..255). The ring hangs off the
-// battery rail, so these are the current limit too; see ringMilliamps().
-constexpr int kLedPulse = 64;   // the peak of a life-change pulse: the cap
-constexpr int kLedSteady = 24;  // normal
-constexpr int kLedDim = 8;      // while the backlight is dimmed
+// Brightness = r + g + b of one LED. The full scale is one channel's worth: a
+// pure colour at full duty, a mixed one split over its channels, and never
+// white. That is a deliberate power limit (~273 mA for 13 LEDs, a third of all
+// channels on): the ring hangs off the battery rail, whose capacity isn't
+// known. See ringMilliamps().
+constexpr int kLedFull = 255;
 constexpr int kMaxRingLeds = 16;
+// A brightness setting (0..100 %) as r + g + b.
+constexpr int ledLevel(int percent) {
+  return percent <= 0 ? 0 : percent >= 100 ? kLedFull : kLedFull * percent / 100;
+}
 
 // Upper bound for the ring's current, taking 20 mA per fully lit channel (the
 // high end for WS2812 parts) and 1 mA per LED for its controller.
@@ -71,7 +76,10 @@ LedColor ledColor(uint16_t rgb565Color, int levelSum);
 
 struct RingInput {
   bool allowed = false;  // false: setup portal, or still booting -> all off
-  ScreenPower power = ScreenPower::On;
+  ScreenPower power = ScreenPower::On;  // only Off matters: dimming doesn't dim the ring
+  int brightness = 100;                 // the setting, 0..100 %
+  bool preview = false;                 // the setting is being changed: show previewColor
+  uint16_t previewColor = 0;
   bool offline = false;   // Wi-Fi is down
   bool retrying = false;  // the server doesn't answer
   bool inGame = false;    // the game screen, with a seat selected; then:
@@ -82,23 +90,41 @@ struct RingInput {
 
 // What the ring has to show for the App's current state. `allowed`: off until
 // the device has been online once and while the setup hotspot is open - then
-// the radio draws the most, off the same battery. That includes an offline game.
+// the radio draws the most, off the same battery. That includes an offline game,
+// which otherwise has the ring of any game, minus the warnings.
 RingInput ringInput(const App& app, ScreenPower power, uint64_t nowMs);
 
+// What the ring shows. Steadily the selected seat's colour; without Wi-Fi (red)
+// or while retrying (amber) every other LED shows that instead. When the seat's
+// total changes the whole ring blinks, warnings included: dark, then red
+// (down) or green (up), dark, then back. The dark gaps make it show on seats
+// that are red or green themselves.
+//
+// Never more than kMaxLightUps new colours in any second (the photosensitive
+// epilepsy limit is 3 flashes): while the total keeps changing the colour is
+// held, not blinked, and it is held longer when there were blinks just before.
 class RingLogic {
  public:
-  static constexpr uint32_t kPulseMs = 260;
-  // Fill `out[0..n)`. The selected seat's colour all round, brighter for a
-  // moment when its total goes up and darker when it goes down. While offline
-  // (red) or retrying (amber) every other LED shows that instead.
+  static constexpr uint32_t kGapMs = 100;   // dark before and after the colour
+  static constexpr uint32_t kHoldMs = 400;  // the colour, counted from the last change
+  static constexpr int kMaxLightUps = 3;
   void update(const RingInput& in, uint64_t nowMs, LedColor* out, int n);
 
  private:
+  enum class Phase { Idle, GapIn, Color, GapOut };
+  int lightUps(uint64_t nowMs) const;  // new colours in the last second
+  void lightUp(uint64_t nowMs);
+  void step(uint64_t nowMs);
+
   bool tracking_ = false;
   long long gameId_ = 0, seatId_ = 0;
   int life_ = 0;
-  int pulse_ = 0;  // +1 up, -1 down, 0 none
-  uint64_t pulseAt_ = 0;
+  Phase phase_ = Phase::Idle;
+  int want_ = 0;   // +1 up, -1 down: the latest change
+  int shown_ = 0;  // the colour that is lit
+  uint64_t phaseAt_ = 0, changeAt_ = 0;
+  uint64_t lit_[kMaxLightUps] = {};  // when the last ones were, oldest first
+  int litCount_ = 0;
 };
 
 }  // namespace tcgd

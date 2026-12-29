@@ -42,7 +42,7 @@ enum class Screen {
   NewGame,         // players / starting life / format, then Start
   Game,            // every seat's total; tap a seat, turn the knob
   Finished,        // a finished game's results
-  Settings,        // Wi-Fi setup / forget pairing / back
+  Settings,        // Wi-Fi setup / LED brightness / forget pairing / back
   // The offline game's own screens: an overlay over whichever is underneath.
   // On screen it is always a "local game"; "offline" is its name in the code.
   OfflineMenu,     // a game is saved: resume it / start another / back
@@ -57,10 +57,12 @@ bool hasOfflineButton(Screen s);
 struct AppConfig {
   std::string model = "jc3636k718c";  // reported at /pair (<= 40 chars)
   std::string firmware = "0.0.0";
+  bool ledRing = false;  // there is an LED ring: offer its brightness in the settings
   int listLimit = 12;
   uint32_t listRefreshMs = 15000;  // re-list while the picker is shown
   uint32_t messageMs = 4000;       // how long a toast stays up
   uint32_t minWriteSpacingMs = 250;  // <= ~4 writes a second in all
+  uint32_t editMs = 30000;           // an untouched setting stops being edited
   uint32_t mainTimeoutMs = 15000;
   uint32_t pollTimeoutMs = 40000;  // > the 25 s wait
   // Saving the offline game (flash wears): this long after the last turn, or
@@ -90,6 +92,10 @@ extern const char* const kFormats[];  // "" (none), "Commander", "Standard", "Br
 constexpr int kFormatCount = 4;
 // Knob step for the starting life: 1 up to 10, then 5.
 int stepLife(int life, int steps);
+
+// The rows of the settings screen, top to bottom.
+enum class SettingsRow { Wifi, LedBrightness, Forget, Back };
+constexpr int kLedBrightnessStep = 5;   // percent per detent
 
 struct LogLine {
   std::string text;
@@ -168,7 +174,10 @@ class App {
 
   // Settings
   int settingsFocus() const { return settingsFocus_; }
-  static constexpr int kSettingsItems = 3;  // Wi-Fi setup, Forget pairing, Back
+  int settingsRows() const { return cfg_.ledRing ? 4 : 3; }  // no LED row without a ring
+  SettingsRow settingsRow(int i) const;
+  int ledBrightness() const { return settings_.ledBrightness; }  // percent, live while editing
+  bool editingBrightness() const { return editBrightness_; }
 
   // Game / Finished
   const GameSync* openSync() const;
@@ -247,6 +256,7 @@ class App {
   void saveOffline(uint64_t nowMs, bool retry = false);
   void onOfflineKnob(int steps, uint64_t nowMs);
   void onOfflineGesture(const Gesture& g, uint64_t nowMs);
+  void finishBrightnessEdit();
 
   AppConfig cfg_;
   Storage& storage_;
@@ -287,6 +297,9 @@ class App {
   NewGameForm form_;
   StartRequest start_;
   int settingsFocus_ = 0;
+  bool editBrightness_ = false;  // the knob changes settings_.ledBrightness, not saved yet
+  int savedBrightness_ = kLedBrightnessDefault;
+  uint64_t editUntil_ = 0;
 
   std::vector<std::unique_ptr<GameSync>> syncs_;
   long long openGameId_ = 0;
