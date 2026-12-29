@@ -938,7 +938,9 @@ void test_settings_saved_however_it_ends() {
     r.gesture(GestureType::LongPress);
     r.app.onKnob((int)row, r.now);
     r.tap(180, 180);
-    r.app.onKnob(-2, r.now);
+    r.app.onKnob(-1, r.now);
+    if (how == 3) r.tick(20000);
+    r.app.onKnob(-1, r.now);  // each detent restarts the timeout
     if (how == 0) r.app.setWifi(WifiState::Portal, r.now);
     if (how == 1) r.app.setServer("https://other.example", r.now);
     if (how == 2) r.answer(Channel::Main, 401);
