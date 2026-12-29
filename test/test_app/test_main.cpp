@@ -556,6 +556,139 @@ void test_held_seat_catches_up_however_the_write_ends() {
   }
 }
 
+// A poll sent after the write can be answered first, with a newer game. The
+// write's answer then settles the change but not the game.
+void test_overtaken_write_answer_keeps_finished_game() {
+  Rig r;
+  r.openGame42();
+  r.expect(Channel::Poll, "GET", kPollV1);
+  r.app.onKnob(1, r.now);
+  r.tick(800);
+  r.expect(Channel::Main, "POST", kLifePath);
+  r.answer(Channel::Poll, 200, changed(gameJson(42, "v3", {41, 0, 0, 0}, "finished", {"win", "loss", "loss", "loss"})));
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Finished);
+  r.answer(Channel::Main, 200, lifeOk(gameJson(42, "v2", {41, 40, 40, 40})));
+  TEST_ASSERT_TRUE(r.app.screen() == Screen::Finished);
+  TEST_ASSERT_TRUE(r.app.openSync()->game().finished());
+  TEST_ASSERT_TRUE(r.app.openSync()->game().players[0].result == SeatResult::Win);
+  TEST_ASSERT_EQUAL(0, r.app.openSync()->displayLife(1));
+  r.tick(5000);
+  HttpRequest q;
+  TEST_ASSERT_FALSE(r.next(Channel::Main, q));
+  TEST_ASSERT_FALSE(r.next(Channel::Poll, q));
+}
+
+void test_overtaken_write_answer_keeps_new_seat() {
+  Rig r;
+  r.openGame42();
+  r.expect(Channel::Poll, "GET", kPollV1);
+  r.app.onKnob(1, r.now);
+  r.tick(800);
+  r.expect(Channel::Main, "POST", kLifePath);
+  std::string now5 = gameJson(42, "v3", {41, 40, 40, 40, 40});
+  r.answer(Channel::Poll, 200, changed(now5));  // seat 105 added in the app
+  const SeatRegion& seat = r.app.layout().regions[4];
+  r.tap((int)seat.labelX, (int)seat.labelY);
+  TEST_ASSERT_EQUAL(105, (int)r.app.selectedPlayer());
+  r.app.onKnob(-4, r.now);
+  r.answer(Channel::Main, 200, lifeOk(gameJson(42, "v2", {41, 40, 40, 40})));
+  TEST_ASSERT_EQUAL(5, (int)r.app.openSync()->game().players.size());
+  TEST_ASSERT_EQUAL(105, (int)r.app.selectedPlayer());
+  TEST_ASSERT_EQUAL(41, r.app.openSync()->displayLife(0));
+  TEST_ASSERT_EQUAL(36, r.app.openSync()->displayLife(4));
+  TEST_ASSERT_FALSE(r.logged("DROPPED"));
+  r.expect(Channel::Main, "GET", "/games/42?wait=0");
+  r.answer(Channel::Main, 200, changed(now5));
+  r.tick(800);
+  HttpRequest q = r.expect(Channel::Main, "POST", "/games/42/players/105/life");
+  TEST_ASSERT_TRUE(q.body.find("\"delta\":-4") != std::string::npos);
+}
+
+void test_overtaken_write_answer_does_not_flash_or_loop() {
+  Rig r;
+  r.openGame42();
+  Watch w(r);
+  // Three writes in a row, each overtaken by a poll that has the write and an
+  // app-side -1 on seat 2.
+  int version = 1;
+  for (int i = 1; i <= 3; i++) {
+    r.expect(Channel::Poll, "GET", "/games/42?since=v" + std::to_string(version) + "&wait=25");
+    r.app.onKnob(1, r.now);
+    w.run(1000);
+    r.expect(Channel::Main, "POST", kLifePath);
+    std::string older = gameJson(42, "v" + std::to_string(version + 1), {40 + i, 41 - i, 40, 40});
+    std::string newer = gameJson(42, "v" + std::to_string(version + 2), {40 + i, 40 - i, 40, 40});
+    version += 2;
+    r.answer(Channel::Poll, 200, changed(newer));
+    w.look();
+    r.expect(Channel::Poll, "GET", "/games/42?since=v" + std::to_string(version) + "&wait=25");
+    r.answer(Channel::Main, 200, lifeOk(older));
+    w.look();
+    TEST_ASSERT_EQUAL(40 - i, r.app.openSync()->displayLife(1));
+    r.expect(Channel::Main, "GET", "/games/42?wait=0");  // one re-read, even if the parked poll ends now
+    r.answer(Channel::Poll, 200, "{\"changed\":false,\"game\":null}");
+    r.answer(Channel::Main, 200, changed(newer));
+    w.run(1000);
+    HttpRequest q;
+    TEST_ASSERT_FALSE(r.next(Channel::Main, q));
+  }
+  TEST_ASSERT_EQUAL(4, (int)w.shown.size());  // 40, 41, 42, 43
+  TEST_ASSERT_EQUAL(43, w.shown.back());
+  TEST_ASSERT_EQUAL(0, w.red);
+  TEST_ASSERT_EQUAL(3, w.green);
+}
+
+// A poll answered before the write landed, but arriving after the change was
+// settled without a readable game, must not take the change back.
+void test_old_poll_after_settled_write_is_dropped() {
+  Rig r;
+  r.openGame42();
+  Watch w(r);
+  r.expect(Channel::Poll, "GET", kPollV1);
+  r.app.onKnob(1, r.now);
+  w.run(800);
+  r.expect(Channel::Main, "POST", kLifePath);
+  r.answer(Channel::Main, 200, "{}");
+  r.answer(Channel::Poll, 200, changed(gameJson(42, "v2", {40, 37, 40, 40})));
+  w.look();
+  r.expect(Channel::Main, "GET", "/games/42?wait=0");
+  r.answer(Channel::Main, 200, changed(gameJson(42, "v3", {41, 37, 40, 40})));
+  w.run(1000);
+  TEST_ASSERT_EQUAL(2, (int)w.shown.size());  // 40, 41
+  TEST_ASSERT_EQUAL(0, w.red);
+  TEST_ASSERT_EQUAL(37, r.app.openSync()->displayLife(1));
+}
+
+// The same for a re-read that a poll sent earlier overtakes.
+void test_overtaken_read_is_repeated_once() {
+  for (bool finished : {false, true}) {
+    Rig r;
+    r.openGame42();
+    r.expect(Channel::Poll, "GET", kPollV1);
+    r.app.onKnob(1, r.now);
+    r.tick(800);
+    r.expect(Channel::Main, "POST", kLifePath);
+    r.answer(Channel::Main, 422, "{\"error\":\"x\"}");
+    r.expect(Channel::Main, "GET", "/games/42?wait=0");
+    std::string newer = gameJson(42, "v3", {40, 30, 40, 40}, finished ? "finished" : "active");
+    r.answer(Channel::Poll, 200, changed(newer));
+    r.answer(Channel::Main, 200, changed(gameJson(42, "v2", {40, 35, 40, 40})));
+    TEST_ASSERT_EQUAL(30, r.app.openSync()->displayLife(1));
+    HttpRequest q;
+    if (finished) {
+      TEST_ASSERT_TRUE(r.app.screen() == Screen::Finished);
+      TEST_ASSERT_TRUE(r.app.openSync()->game().finished());
+      TEST_ASSERT_FALSE(r.next(Channel::Main, q));
+      continue;
+    }
+    TEST_ASSERT_FALSE(r.next(Channel::Poll, q));
+    r.expect(Channel::Main, "GET", "/games/42?wait=0");
+    r.answer(Channel::Main, 200, changed(newer));
+    TEST_ASSERT_FALSE(r.next(Channel::Main, q));
+    r.expect(Channel::Poll, "GET", "/games/42?since=v3&wait=25");
+  }
+}
+
 // Writes failing for a long time don't hide the rest of the game, or its end.
 void test_poll_during_write_backoff() {
   Rig r;
@@ -833,6 +966,11 @@ int main(int, char**) {
   RUN_TEST(test_answer_from_old_credential_is_ignored);
   RUN_TEST(test_poll_before_write_answer_does_not_jump);
   RUN_TEST(test_held_seat_catches_up_however_the_write_ends);
+  RUN_TEST(test_overtaken_write_answer_keeps_finished_game);
+  RUN_TEST(test_overtaken_write_answer_keeps_new_seat);
+  RUN_TEST(test_overtaken_write_answer_does_not_flash_or_loop);
+  RUN_TEST(test_old_poll_after_settled_write_is_dropped);
+  RUN_TEST(test_overtaken_read_is_repeated_once);
   RUN_TEST(test_poll_during_write_backoff);
   RUN_TEST(test_offline_buffers_and_replays);
   RUN_TEST(test_revision_moves_only_when_a_detent_does_something);

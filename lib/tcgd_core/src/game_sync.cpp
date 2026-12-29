@@ -93,6 +93,15 @@ void GameSync::adopt(const DeviceGame& g) {
   prune();
 }
 
+// A change landed, but there is no total to take: move ours, which excludes it,
+// by as much until the game has been read again. A poll already under way may
+// not know of the change, so it mustn't be taken either.
+void GameSync::settle(long long playerId, int delta) {
+  int i = hasGame_ ? game_.seatIndexOf(playerId) : -1;
+  if (i >= 0) game_.players[i].life = clampInt((long long)game_.players[i].life + delta, kLifeMin, kLifeMax);
+  epoch_++;
+}
+
 void GameSync::freeze(Seat& s, uint64_t) {
   s.frozen = true;
   s.frozenDelta = s.accum;
@@ -172,6 +181,7 @@ bool GameSync::nextWrite(uint64_t nowMs, WriteRequest& out) {
     out.delta = s.frozenDelta;
     out.changeId = s.changeId;
     out.body = s.body;
+    out.epoch = epoch_;
     return true;
   }
   return false;
@@ -194,16 +204,17 @@ WriteVerdict GameSync::onWriteResponse(const WriteRequest& req, const HttpRespon
     }
     LifeResult r;
     std::string err;
-    if (parseLifeResponse(resp.body.data(), resp.body.size(), r, err) && r.game.id == gameId_) {
+    if (!parseLifeResponse(resp.body.data(), resp.body.size(), r, err) || r.game.id != gameId_) {
+      settle(req.playerId, delta);
+      v = WriteVerdict::AppliedNoGame;
+    } else if (req.epoch != epoch_ && r.game.version != game_.version) {
+      // Versions have no order, so this may be an older state than ours: one
+      // where a finished game still runs or a new seat isn't there yet.
+      settle(req.playerId, delta);
+      v = WriteVerdict::AppliedLate;
+    } else {
       adopt(r.game);
       v = WriteVerdict::Applied;
-    } else {
-      // It counts even if we can't read the new total: move ours by as much
-      // until the game has been read again.
-      int i = hasGame_ ? game_.seatIndexOf(req.playerId) : -1;
-      if (i >= 0) game_.players[i].life = clampInt((long long)game_.players[i].life + delta, kLifeMin, kLifeMax);
-      epoch_++;
-      v = WriteVerdict::AppliedNoGame;
     }
   } else if (o == HttpOutcome::Unauthorized) {
     v = WriteVerdict::Unauthorized;

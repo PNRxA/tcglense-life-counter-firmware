@@ -52,12 +52,15 @@ struct WriteRequest {
   int delta = 0;
   std::string changeId;
   std::string body;  // lifeBody(delta, changeId), byte-identical on every retry
+  uint32_t epoch = 0;  // the game's epoch when this attempt was handed out
 };
 
 // What the caller should do after a write answer.
 enum class WriteVerdict {
   Applied,       // 200: slot cleared, game adopted
   AppliedNoGame, // 200 whose body didn't parse: slot cleared, re-read the game
+  AppliedLate,   // 200, but the game was read again since the send and the
+                 // answer may be older: slot cleared, game kept, re-read it
   Retry,         // network / timeout / 5xx / 429 / unexpected status: kept, resend later
   Dropped,       // 422 (or 400/415): this change dropped; re-read the game
   DroppedGame,   // 404 / 409: everything buffered for the game dropped; re-read it
@@ -141,6 +144,7 @@ class GameSync {
   void freeze(Seat& s, uint64_t nowMs);
   void notice(SyncNotice::Kind k, long long playerId, int delta, const std::string& code = "");
   void prune();
+  void settle(long long playerId, int delta);
 
   long long gameId_;
   DeviceGame game_;

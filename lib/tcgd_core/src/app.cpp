@@ -496,6 +496,7 @@ bool App::nextRequest(Channel ch, uint64_t nowMs, HttpRequest& req, uint32_t& ti
   if (needRead_ && openGameId_ != 0) {
     o.op = Op::Read;
     o.gameId = openGameId_;
+    if (const GameSync* s = syncFor(openGameId_)) o.epoch = s->epoch();
     req.method = "GET";
     req.path = gamePath(openGameId_, "", 0);
     out_[i] = o;
@@ -710,8 +711,16 @@ void App::handleMain(Outstanding& o, const HttpResponse& r, uint64_t nowMs) {
         return netFail(Channel::Main, "read", e, nowMs);
       }
       netOk(Channel::Main);
+      GameSync* s = syncFor(o.gameId);
+      if (s && s->epoch() != o.epoch && s->game().version != p.game.version) {
+        // A poll sent earlier was adopted meanwhile; which is newer is unknown.
+        // Read again, once: no poll goes out before that. A finish is final.
+        if (o.gameId == openGameId_) needRead_ = !s->game().finished();
+        log("READ_STALE game=" + std::to_string(o.gameId));
+        return;
+      }
       if (o.gameId == openGameId_) needRead_ = false;
-      if (GameSync* s = syncFor(o.gameId)) {
+      if (s) {
         s->adopt(p.game);
         adopted(*s, "read");
         drainNotices(*s, nowMs);
@@ -729,6 +738,7 @@ void App::handleMain(Outstanding& o, const HttpResponse& r, uint64_t nowMs) {
       bool dup = r.status == 200 && parseLifeResponse(r.body.data(), r.body.size(), lr, err) && lr.duplicate;
       const char* vn = v == WriteVerdict::Applied         ? "applied"
                        : v == WriteVerdict::AppliedNoGame ? "applied-no-game"
+                       : v == WriteVerdict::AppliedLate   ? "applied-late"
                        : v == WriteVerdict::Retry         ? "retry"
                        : v == WriteVerdict::Dropped       ? "dropped"
                        : v == WriteVerdict::DroppedGame   ? "dropped-game"
@@ -740,6 +750,10 @@ void App::handleMain(Outstanding& o, const HttpResponse& r, uint64_t nowMs) {
         case WriteVerdict::Applied:
           netOk(Channel::Main);
           adopted(*s, "write");
+          break;
+        case WriteVerdict::AppliedLate:
+          netOk(Channel::Main);
+          if (o.gameId == openGameId_ && !s->game().finished()) needRead_ = true;
           break;
         case WriteVerdict::AppliedNoGame:
         case WriteVerdict::Dropped:
