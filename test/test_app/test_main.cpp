@@ -24,10 +24,14 @@ struct Rig {
   FakeStorage storage;
   FakeRng rng;
   std::vector<std::string> logs;
+  int clearsAtUnauthorized = -1;  // storage.clears when UNAUTHORIZED was logged
   App app;
   uint64_t now = 1000;
   Rig(bool paired = true)
-      : app(AppConfig(), storage, rng, [this](const std::string& s) { logs.push_back(s); }) {
+      : app(AppConfig(), storage, rng, [this](const std::string& s) {
+          logs.push_back(s);
+          if (s.compare(0, 12, "UNAUTHORIZED") == 0) clearsAtUnauthorized = storage.clears;
+        }) {
     StoredSettings s;
     s.server = kServer;
     if (paired) {
@@ -396,6 +400,7 @@ void test_401_anywhere_wipes_and_repairs() {
     TEST_ASSERT_EQUAL(0, (int)r.app.unsentChanges());
     TEST_ASSERT_TRUE(r.app.screen() == Screen::Pairing);
     TEST_ASSERT_TRUE(r.logged("UNAUTHORIZED"));
+    TEST_ASSERT_EQUAL(1, r.clearsAtUnauthorized);  // already cleared when the line appears
     r.tick(1);
     r.expect(Channel::Main, "POST", "/pair");
   }

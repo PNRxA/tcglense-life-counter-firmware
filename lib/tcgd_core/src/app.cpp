@@ -274,8 +274,10 @@ void App::netFail(Channel ch, const char* what, const HttpResponse& r, uint64_t 
 
 void App::wipeCredential(const std::string& why, uint64_t nowMs) {
   size_t dropped = unsentChanges();
-  log("UNAUTHORIZED why=\"" + why + "\" dropped=" + std::to_string(dropped));
+  // Clear before logging: whoever reads this line (the simulator's tests do)
+  // may check at once that the stored credential is gone.
   storage_.clearCredential();
+  log("UNAUTHORIZED why=\"" + why + "\" dropped=" + std::to_string(dropped));
   settings_.token.clear();
   settings_.tokenServer.clear();
   settings_.deviceId = 0;
