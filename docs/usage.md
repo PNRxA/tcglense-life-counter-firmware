@@ -122,8 +122,10 @@ thermal printer paired to your TCGLense account.
 
 > [!IMPORTANT]
 > **What you say leaves the counter.** The recording, up to 10 seconds, is sent to
-> your TCGLense server, which passes it to **ElevenLabs** to be turned into text; the
-> text then goes to the server's assistant. The microphone runs only while the
+> your TCGLense server, which passes it to **ElevenLabs** to be turned into text,
+> with the names of tokens that game's decks make. Your words then go to
+> **Anthropic's Claude**, along with the game's player names and decks and what it
+> looks up, which can be your other decks. The microphone runs only while the
 > *Listening* screen is up, never in the background. The counter keeps the
 > recording in memory until you are done, never in flash, and writes neither it
 > nor your words to its log.
@@ -287,7 +289,7 @@ Build with `-DTCGD_VOICE=0` to leave the feature out.
 | "This device was removed - pair it again" | The device was unpaired in TCGLense, or the password was reset. Approve the new code. |
 | Restarts over and over during first-time setup or on battery | Update to v0.2.1 or later: earlier versions could crash when both network tasks started at once (`No free interrupt inputs for AES interrupt` in the log). The fix was confirmed on the Guition board, on USB-C and on battery. If the screen says "Restarted: low voltage", the supply really did sag: charge the battery, plug in USB-C or lower the LED brightness. |
 | TLS errors in the log | A self-hosted HTTPS server needs a certificate from a public CA (Let's Encrypt is fine). Use `http://` on a LAN otherwise. |
-| No microphone in the middle | The server must offer voice prints (go back to the game list once after switching it on), Wi-Fi must be up, and it must be a tracked game on the Guition board. |
+| No microphone in the middle | The server must offer voice prints (`PRINT_ASSISTANT_ENABLED=true` and what it needs; go back to the game list once after switching it on), Wi-Fi must be up, and it must be a tracked game on the Guition board. |
 | "Nothing was heard" although you spoke | The microphone or its settings: see step 21 of the [checklist](power-on-checklist.md). |
 | "Can't listen: not enough memory" | Internal memory was too short for another secure connection. Restart the counter; if it stays, please report the `voice print: internal RAM` line of the log. |
 | Want to start over | Settings → *Forget pairing* (also remove the device in TCGLense), Settings → *Wi-Fi & server*, or flash the full image (wipes NVS). |

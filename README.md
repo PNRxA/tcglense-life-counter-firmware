@@ -58,7 +58,7 @@ See also [the game screen for 1 to 12 seats](docs/layouts.png).
 | Tap | Select a seat, open a game or confirm |
 | Long press (about 0.8 s) or swipe right | Go back |
 | Long press on the game list, the pairing screen or the first Wi-Fi setup screen | Open Settings |
-| Tap the middle of a game (microphone icon) | [Print by voice](docs/usage.md#printing-by-voice), where the server offers it. The recording is sent to your TCGLense server, which has ElevenLabs turn it into text |
+| Tap the middle of a game (microphone icon) | [Print by voice](docs/usage.md#printing-by-voice), where the server offers it. The recording is sent to your TCGLense server, which has ElevenLabs turn it into text and Anthropic's Claude find the cards |
 | Tap *Local game* | Play without Wi-Fi or an account; saved on the counter, never uploaded |
 
 The ring around the edge of the screen shows the status:

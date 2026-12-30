@@ -102,8 +102,8 @@ Do these in order with `pio device monitor` open (USB CDC, 115200).
       while`. Router on: it reconnects within about 2.5 minutes; again, but
       leaving the local game: it reconnects at once. Save a new Wi-Fi in the setup
       page after such a pause: it must survive a restart.
-21. **Printing by voice.** Needs a server that offers it and a paired printer; never
-    tried on a real counter. In a tracked game:
+21. **Printing by voice.** Needs a server that offers it (`PRINT_ASSISTANT_ENABLED=true`)
+    and a paired printer; never tried on a real counter. In a tracked game:
     - The microphone icon is in the middle. Tap it: the log says `voice print: internal
       RAM … free`. Note that number, and the one after each `voice request done`. Close
       to 0, or life changes failing meanwhile: raise `VOICE_MIN_FREE_INTERNAL`.
