@@ -11,8 +11,8 @@ int backlightLevel(ScreenPower power, int percent, int full, int dim) {
   return power == ScreenPower::On ? on : std::min(dim, on / 2);
 }
 
-ScreenPower screenPower(uint64_t idleMs, int dimAfterSec, int offSec, bool editing) {
-  if (editing) return ScreenPower::On;
+ScreenPower screenPower(uint64_t idleMs, int dimAfterSec, int offSec, bool keepAwake) {
+  if (keepAwake) return ScreenPower::On;
   auto past = [&](int sec) { return sec > 0 && idleMs >= (uint64_t)sec * 1000; };
   return past(offSec) ? ScreenPower::Off : past(dimAfterSec) ? ScreenPower::Dim : ScreenPower::On;
 }
@@ -23,7 +23,11 @@ void HapticLogic::onGesture(const Gesture& g, bool changed) {
 }
 
 HapticEffect HapticLogic::update(bool allowed, ScreenPower power, Screen screen, uint64_t nowMs) {
-  if (seen_ && last_ == Screen::Game && screen == Screen::Finished) want(HapticEffect::GameOver);
+  bool playing = last_ == Screen::Game || (last_ >= Screen::VoiceListening && last_ <= Screen::VoiceMessage);
+  if (seen_ && playing && screen == Screen::Finished) want(HapticEffect::GameOver);
+  // Recording starts or stops, by a tap or by itself. (The first 150 ms are
+  // left out of the recording: it doesn't hear the motor.)
+  if (seen_ && (last_ == Screen::VoiceListening) != (screen == Screen::VoiceListening)) want(HapticEffect::Tap);
   seen_ = true;
   last_ = screen;
   if (!allowed || power == ScreenPower::Off) {
@@ -83,6 +87,12 @@ RingInput ringInput(const App& app, ScreenPower power, uint64_t nowMs) {
   // Being set up, no Wi-Fi is no trouble either.
   in.offline = online && app.wifi() != WifiState::Up;
   in.retrying = online && app.backingOff(nowMs);
+  switch (app.voice().state()) {
+    case VoiceState::Closed: break;
+    case VoiceState::Listening: in.voice = RingInput::Voice::Listening; break;
+    case VoiceState::Sent: in.voice = RingInput::Voice::Sent; break;
+    default: in.voice = RingInput::Voice::Open; break;
+  }
   const GameSync* s = app.screen() == Screen::Game ? app.openSync() : nullptr;
   int seat = s && s->hasGame() ? app.selectedSeatIndex() : -1;
   if (seat >= 0) {
@@ -179,6 +189,12 @@ void RingLogic::update(const RingInput& in, uint64_t nowMs, LedColor* out, int n
   }
   if (in.preview) {
     for (int i = 0; i < n; i++) out[i] = ledColor(in.previewColor, level);
+    return;
+  }
+  if (in.voice != RingInput::Voice::None) {
+    LedColor c = ledColor(in.voice == RingInput::Voice::Sent ? color::kOk : color::kAccent, level);
+    for (int i = 0; i < n; i++)
+      if (in.voice != RingInput::Voice::Open || i % 4 == 0) out[i] = c;
     return;
   }
   bool status = in.offline || in.retrying;

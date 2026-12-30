@@ -1273,8 +1273,294 @@ void test_battery_beside_a_long_version() {
   check(std::string(60, 'W'), onUsb(), "USB", color::kAccent, -1, "vWWWWWWWW..");
 }
 
+// ---- voice print ------------------------------------------------------------------------
+
+namespace {
+// Two apps with the same game; only the second one may offer voice prints.
+struct VoiceUi {
+  FakeStorage st;
+  FakeRng rng;
+  std::unique_ptr<App> apps[2];
+  App& app;
+  uint64_t now = 1000;
+  std::vector<int16_t> pcm = std::vector<int16_t>(16000, 1000);
+  explicit VoiceUi(int seats, int life = 40) : app(make(1)) {
+    make(0);
+    for (auto& a : apps) {
+      a->setWifi(WifiState::Up, now);
+      StoredSettings s;
+      s.server = s.tokenServer = "https://t.example";
+      s.token = "tcgd_" + std::string(64, 'b');
+      a->begin(s, now);
+      answer(*a, Channel::Main, "{\"games\":[" + gameJson(42, "v", std::vector<int>(seats, life)) +
+                                    "],\"voice_print\":true}");
+      tap(*a, 180, 180);
+    }
+    TEST_ASSERT_TRUE(app.screen() == Screen::Game);
+  }
+  App& make(int i) {
+    AppConfig cfg;
+    cfg.firmware = "0.2.1";
+    cfg.mic = i == 1;
+    apps[i].reset(new App(cfg, st, rng));
+    return *apps[i];
+  }
+  void answer(App& a, Channel ch, const std::string& body, int status = 200) {
+    HttpRequest q;
+    uint32_t t;
+    TEST_ASSERT_TRUE(a.nextRequest(ch, now, q, t));
+    a.onResponse(ch, resp(status, body), now);
+  }
+  void voice(const std::string& body, int status = 200) { answer(app, Channel::Voice, body, status); }
+  void tap(App& a, int x, int y) {
+    Gesture g;
+    g.type = GestureType::Tap;
+    g.x = x;
+    g.y = y;
+    a.onGesture(g, now);
+  }
+  void button(int side) {
+    now += 1000;
+    tap(app, 180 + side * kVoiceButtonDx, kVoiceButtonY);
+  }
+  void listen() {
+    MicSpot m = micSpot(app.layout());
+    tap(app, m.x, m.y);
+    TEST_ASSERT_TRUE(app.screen() == Screen::VoiceListening);
+  }
+  void toThinking(const std::string& heard) {
+    listen();
+    uint32_t rec = app.voice().mic();
+    tap(app, 180, 180);
+    app.onMicClip(rec, pcm.data(), pcm.size(), false, now);
+    voice("{\"text\":\"" + heard + "\"}");
+  }
+  void toReview(const std::string& message, const std::string& printers, const std::string& proposals) {
+    toThinking("x");
+    voice("{\"message\":\"" + message + "\",\"printers\":[" + printers + "],\"proposals\":[" + proposals + "]}");
+    TEST_ASSERT_TRUE(app.screen() == Screen::VoiceReview);
+  }
+};
+
+std::string printerJson(int id, const std::string& name, bool online) {
+  return "{\"id\":" + std::to_string(id) + ",\"name\":\"" + name + "\",\"online\":" + (online ? "true" : "false") + "}";
+}
+std::string proposalJson(const std::string& id, const std::string& title, const std::string& detail) {
+  return "{\"id\":\"" + id + "\",\"title\":\"" + title + "\",\"detail\":\"" + detail + "\",\"copies\":10}";
+}
+
+// Everything on a voice screen lies inside the round panel and its status ring.
+void checkVoiceScreen(const App& app, uint64_t now, const std::string& what) {
+  std::vector<uint16_t> buf = rendered(app, now);
+  int inked = 0;
+  for (int y = 0; y < 360; y++)
+    for (int x = 0; x < 360; x++) {
+      uint16_t p = buf[y * 360 + x];
+      if (p == color::kBg) continue;
+      float d = std::hypot(x + 0.5f - 180, y + 0.5f - 180);
+      if (d >= 175) continue;  // the ring
+      inked++;
+      TEST_ASSERT_TRUE_MESSAGE(d < 172, (what + " touches the rim at " + std::to_string(x) + "," + std::to_string(y)).c_str());
+    }
+  TEST_ASSERT_TRUE_MESSAGE(inked > 300, what.c_str());
+}
+}  // namespace
+
+// The microphone covers nothing but plain ground, whatever the totals, and
+// without one every layout is what it always was.
+void test_mic_is_clear_in_every_game() {
+  for (int n = 1; n <= 12; n++)
+    for (int life : {7, -120, 9999})
+      for (int turned : {0, -13})
+        for (int battery : {0, 1, 2}) {
+          std::string what = std::to_string(n) + " seats at " + std::to_string(life);
+          VoiceUi v(n, life);
+          for (auto& a : v.apps) {
+            a->onKnob(turned, v.now);
+            // The battery is elsewhere with 2 seats: compared without it, then checked on its own.
+            a->setBattery(battery == 0 ? BatteryStatus() : battery == 1 ? onBattery(100) : onUsb());
+          }
+          std::vector<uint16_t> bare = rendered(*v.apps[0], v.now), with = rendered(v.app, v.now);
+          MicSpot m = micSpot(v.app.layout());
+          int ink = 0;
+          for (int y = 0; y < 360; y++)
+            for (int x = 0; x < 360; x++) {
+              size_t i = (size_t)y * 360 + x;
+              // The button, or the icon with a pixel around it.
+              bool small = v.app.layout().centerR <= 64;
+              int w = m.button ? m.button + 1 : small ? 5 : 6, h = m.button ? m.button + 1 : small ? 7 : 9;
+              bool spot = std::abs(x - m.x) <= w && std::abs(y - m.y) <= h;
+              if (with[i] != bare[i]) {
+                bool pill = n == 2 && battery && y >= 170 && y <= 190 && x >= 145 && x <= 285;
+                TEST_ASSERT_TRUE_MESSAGE(spot || pill, (what + " outside at " + std::to_string(x) + "," + std::to_string(y)).c_str());
+                ink += spot;
+              }
+              if (!spot || (n == 2 && battery)) continue;
+              bool ground = bare[i] == color::kCenter;
+              if (n <= 2)
+                for (int s = 0; s < n; s++)
+                  ground |= bare[i] == kSeatPalette[s].dim || bare[i] == kSeatPalette[s].selected;
+              if (n == 2) ground |= bare[i] == color::kBg || bare[i] == color::kSeatOutline;
+              TEST_ASSERT_TRUE_MESSAGE(ground, (what + " covers something at " + std::to_string(x) + "," + std::to_string(y)).c_str());
+            }
+          TEST_ASSERT_TRUE_MESSAGE(ink > 40, what.c_str());
+          // Off again without Wi-Fi: the same picture as without a microphone.
+          for (auto& a : v.apps) a->setWifi(WifiState::Connecting, v.now);
+          TEST_ASSERT_TRUE_MESSAGE(rendered(*v.apps[0], v.now) == rendered(v.app, v.now), what.c_str());
+        }
+}
+
+// The battery beside the microphone (2 seats) hides nothing of the totals.
+void test_battery_beside_the_mic() {
+  for (int life : {7, -120, 9999}) {
+    VoiceUi v(2, life);
+    std::vector<uint16_t> plain = rendered(v.app, v.now);
+    v.app.setBattery(onBattery(100));
+    std::vector<uint16_t> with = rendered(v.app, v.now);
+    int ink = 0;
+    for (int y = 0; y < 360; y++)
+      for (int x = 0; x < 360; x++) {
+        size_t i = (size_t)y * 360 + x;
+        if (with[i] == plain[i]) continue;
+        ink++;
+        bool ground = plain[i] == color::kBg || plain[i] == color::kSeatOutline;
+        for (int s = 0; s < 2; s++) ground |= plain[i] == kSeatPalette[s].dim || plain[i] == kSeatPalette[s].selected;
+        TEST_ASSERT_TRUE_MESSAGE(ground, (std::to_string(x) + "," + std::to_string(y)).c_str());
+      }
+    TEST_ASSERT_TRUE(ink > 300);
+  }
+}
+
+static int countRect(const VoiceUi& v, int x0, int y0, int x1, int y1, uint16_t color) {
+  std::vector<uint16_t> buf = rendered(v.app, v.now);
+  int n = 0;
+  for (int y = y0; y <= y1; y++)
+    for (int x = x0; x <= x1; x++) n += buf[(size_t)y * 360 + x] == color;
+  return n;
+}
+
+// The longest message (300) is all there on its own page, down to the last word.
+void test_whole_message_is_shown() {
+  std::string text;
+  while (text.size() < 290) text += "wonderful ";
+  std::string dot = text.substr(0, 289), end = dot + " wwwwwwwwww";
+  TEST_ASSERT_EQUAL(300, (int)end.size());
+  std::vector<uint16_t> shown[2];
+  for (int i = 0; i < 2; i++) {
+    VoiceUi v(4);
+    v.toReview(i ? end : dot + " wwwwwwwwwi", printerJson(3, "Kitchen", true), proposalJson("a", "Human", ""));
+    v.tap(v.app, 180, kVoiceSaidBottom);
+    shown[i] = rendered(v.app, v.now);
+  }
+  TEST_ASSERT_TRUE(shown[0] != shown[1]);  // so the last letter is on screen
+  // One that fits has no cue.
+  VoiceUi v(4);
+  v.toReview("Two Humans.", printerJson(3, "Kitchen", true), proposalJson("a", "Human", ""));
+  TEST_ASSERT_EQUAL(0, countRect(v, 40, 205, 320, 229, color::kAccent));
+}
+
+void test_voice_screens_fit() {
+  const std::string w80(80, 'W'), words = "Jace, Vryn\xe2\x80\x99s Prodigy // Jace, Telepath Unbound of the Very Long Name in";
+  const std::string longText = "I looked for that and found nothing that fits, so please say the whole name of the card or the "
+                               "token once more, for example print two one one white Human tokens, and add the set if you want a "
+                               "certain picture. You can also ask for several things at once, up to five.";
+  {
+    VoiceUi v(4);
+    v.listen();
+    checkVoiceScreen(v.app, v.now, "listening, no sound yet");
+    for (int i = 0; i < VoiceFlow::kLevels; i++) v.app.onMicLevel(v.app.voice().mic(), 200 + i * 80, 100, v.now);
+    checkVoiceScreen(v.app, v.now, "listening, loud");
+  }
+  for (const std::string& heard : {std::string("two humans"), longText + longText.substr(0, 200), std::string(500, 'W')}) {
+    VoiceUi v(4);
+    v.toThinking(heard);
+    TEST_ASSERT_TRUE(v.app.screen() == Screen::VoiceWorking);
+    checkVoiceScreen(v.app, v.now, "heard");
+    v.voice("{\"error\":\"" + longText.substr(0, 260) + "\"}", 503);
+    TEST_ASSERT_TRUE(v.app.screen() == Screen::VoiceMessage);
+    checkVoiceScreen(v.app, v.now, "message");
+  }
+  for (const std::string& title : {std::string("Human"), words, w80})
+    for (const std::string& detail : {std::string(), std::string("Token Creature \xe2\x80\x94 Human 1/1 (TMOM 1)"), w80})
+      for (bool several : {false, true}) {
+        VoiceUi v(4);
+        std::string printers = printerJson(3, several ? w80.substr(0, 60) : "Kitchen", false);
+        if (several) printers += "," + printerJson(4, "Attic", true);
+        std::string p = proposalJson("a", title, detail);
+        if (several) p += "," + proposalJson("b", title, detail) + "," + proposalJson("c", title, detail) + "," +
+                          proposalJson("d", title, detail) + "," + proposalJson("e", title, detail);
+        v.toReview(longText.substr(0, 260), printers, p);
+        checkVoiceScreen(v.app, v.now, "review of " + title);
+        TEST_ASSERT_TRUE(countRect(v, 40, 219, 320, 229, color::kAccent) > 40);  // "Tap: read all"
+        v.tap(v.app, 180, kVoiceSaidBottom);
+        TEST_ASSERT_TRUE(v.app.voice().reading());
+        checkVoiceScreen(v.app, v.now, "whole message");
+        v.now += 1000;
+        v.tap(v.app, 180, 180);
+        for (int i = 0; i < (several ? 5 : 1); i++) v.button(1);
+        TEST_ASSERT_TRUE(v.app.screen() == Screen::VoicePrinting);
+        checkVoiceScreen(v.app, v.now, "printing");
+        if (several) v.voice("{\"error\":\"" + w80 + "\"}", 404);
+        for (int i = several; i < (several ? 5 : 1); i++) v.voice("{\"duplicate\":false,\"job_id\":1}");
+        TEST_ASSERT_TRUE(v.app.screen() == Screen::VoiceResult);
+        checkVoiceScreen(v.app, v.now, "result");
+      }
+}
+
+// The buttons are drawn where they are tapped.
+void test_voice_buttons() {
+  VoiceUi v(4);
+  v.toReview("ok", printerJson(3, "Kitchen", true) + "," + printerJson(4, "Attic", false), proposalJson("a", "Human", ""));
+  std::vector<uint16_t> buf = rendered(v.app, v.now);
+  for (int x = 0; x < 360; x++) {
+    uint16_t p = buf[kVoiceButtonY * 360 + x];
+    if (p == color::kOk && std::abs(x - 180) < 130)  // not the ring
+      TEST_ASSERT_EQUAL(1, voiceButtonAt(x, kVoiceButtonY));
+    if (p == color::kSeat) TEST_ASSERT_EQUAL(0, voiceButtonAt(x, kVoiceButtonY));
+    if (buf[kVoicePrinterRow.y * 360 + x] == color::kSeat) TEST_ASSERT_TRUE(voicePrinterRowAt(x, kVoicePrinterRow.y));
+  }
+  TEST_ASSERT_EQUAL(-1, voiceButtonAt(180, kVoiceButtonY));
+  TEST_ASSERT_EQUAL(-1, voiceButtonAt(120, 180));
+  for (int y = 0; y < 360; y++) TEST_ASSERT_FALSE(voiceButtonAt(120, y) >= 0 && voicePrinterRowAt(120, y));
+}
+
+void test_fold_and_wrap() {
+  TEST_ASSERT_EQUAL_STRING("Lim-Dul's \"AEther\"...", foldText("Lim-D\xc3\xbbl\xe2\x80\x99s \xe2\x80\x9c\xc3\x86ther\xe2\x80\x9d\xe2\x80\xa6").c_str());
+  TEST_ASSERT_EQUAL_STRING("1 - 2", foldText("1 \xe2\x80\x94 2").c_str());
+  // Latin Extended-A from end to end, Romanian, and accents of their own.
+  TEST_ASSERT_EQUAL_STRING("AaCcDdEeGgHhIiIJijJjKkkLlLlNn'nNnOoOEoeRrSsSsTtUuWwYyYZzs",
+      foldText("\u0100\u0105\u010c\u0107\u010e\u0111\u0118\u011b\u011e\u0121\u0124\u0127\u0130\u0131\u0132\u0133\u0134"
+               "\u0135\u0136\u0137\u0138\u0139\u013a\u0141\u0142\u0143\u0148\u0149\u014a\u014b\u0150\u0151\u0152\u0153\u0158"
+               "\u0155\u0160\u015b\u015e\u015f\u0162\u0165\u016e\u0173\u0174\u0175\u0176\u0177\u0178\u0179\u017e\u017f").c_str());
+  TEST_ASSERT_EQUAL_STRING("SsTt", foldText("\u0218\u0219\u021a\u021b").c_str());
+  TEST_ASSERT_EQUAL_STRING("eon", foldText("e\u0301o\u0300\u036fn\u033f\u0340").c_str());
+  TEST_ASSERT_EQUAL_STRING("\u0370", foldText("\u0370").c_str());  // the first one after them stays
+  TEST_ASSERT_EQUAL_STRING("a\xc4", foldText("a\xc4").c_str());
+  TEST_ASSERT_EQUAL_STRING("a\xc3", foldText("a\xc3").c_str());  // cut off in the middle: left alone
+  bool cut = true;
+  std::vector<std::string> l = wrapText("print two human tokens", {10}, 5, &cut);
+  TEST_ASSERT_FALSE(cut);
+  TEST_ASSERT_EQUAL(3, (int)l.size());
+  TEST_ASSERT_EQUAL_STRING("print two", l[0].c_str());
+  TEST_ASSERT_EQUAL_STRING("human", l[1].c_str());
+  TEST_ASSERT_EQUAL_STRING("tokens", l[2].c_str());
+  l = wrapText("print two human tokens", {10}, 2, &cut);
+  TEST_ASSERT_TRUE(cut);
+  TEST_ASSERT_EQUAL_STRING("human to..", l[1].c_str());
+  l = wrapText("abcdefghijkl", {5}, 9);
+  TEST_ASSERT_EQUAL(3, (int)l.size());
+  TEST_ASSERT_EQUAL_STRING("abcde", l[0].c_str());
+  TEST_ASSERT_EQUAL(0, (int)wrapText("   ", {5}, 3).size());
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
+  RUN_TEST(test_mic_is_clear_in_every_game);
+  RUN_TEST(test_battery_beside_the_mic);
+  RUN_TEST(test_whole_message_is_shown);
+  RUN_TEST(test_voice_screens_fit);
+  RUN_TEST(test_voice_buttons);
+  RUN_TEST(test_fold_and_wrap);
   RUN_TEST(test_layout_regions_inside_circle);
   RUN_TEST(test_layout_regions_do_not_overlap_and_cover);
   RUN_TEST(test_layout_every_seat_hittable_and_labels_fit);

@@ -290,7 +290,8 @@ bool parseTokenResponse(const char* body, size_t len, TokenInfo& out, std::strin
   return true;
 }
 
-bool parseGamesResponse(const char* body, size_t len, std::vector<DeviceGame>& out, std::string& err) {
+bool parseGamesResponse(const char* body, size_t len, std::vector<DeviceGame>& out, std::string& err,
+                        bool* voicePrint) {
   JsonDocument doc;
   if (!parseJson(body, len, doc, err)) return false;
   JsonArrayConst games = doc["games"].as<JsonArrayConst>();
@@ -304,6 +305,7 @@ bool parseGamesResponse(const char* body, size_t len, std::vector<DeviceGame>& o
     if (!parseGameObject(g, d, err)) return false;
     list.push_back(d);
   }
+  if (voicePrint) *voicePrint = doc["voice_print"].is<bool>() && doc["voice_print"].as<bool>();
   out.swap(list);
   return true;
 }
@@ -383,6 +385,117 @@ bool isValidChangeId(const std::string& id) {
   if (id.size() < 8 || id.size() > 64) return false;
   for (unsigned char c : id)
     if (!(std::isalnum(c) || c == '_' || c == '-') || c >= 0x80) return false;
+  return true;
+}
+
+namespace {
+
+// Text cut to `maxChars` characters (code points), as the contract counts them.
+std::string voiceText(JsonVariantConst v, size_t maxChars) {
+  std::string s = optString(v, maxChars * 4);
+  size_t chars = 0;
+  for (size_t i = 0; i < s.size(); i++)
+    if (((unsigned char)s[i] & 0xC0) != 0x80 && ++chars > maxChars) return s.substr(0, i);
+  return s;
+}
+
+bool blank(const std::string& s) { return s.find_first_not_of(' ') == std::string::npos; }
+
+// It goes into a URL path: 1-64 unreserved characters, and not "." or "..".
+bool isValidProposalId(const std::string& id) {
+  if (id.empty() || id.size() > 64 || id == "." || id == "..") return false;
+  for (unsigned char c : id)
+    if (c >= 0x80 || !(std::isalnum(c) || c == '_' || c == '-' || c == '.' || c == '~')) return false;
+  return true;
+}
+
+}  // namespace
+
+bool parseTranscribeResponse(const char* body, size_t len, std::string& text, std::string& err) {
+  JsonDocument doc;
+  if (!parseJson(body, len, doc, err)) return false;
+  std::string t = voiceText(doc["text"], kMaxVoiceChars);
+  if (blank(t)) {
+    err = "no text";
+    return false;
+  }
+  text = t;
+  return true;
+}
+
+std::string assistRequestBody(const std::string& request) {
+  JsonDocument doc;
+  doc["request"] = request;
+  std::string out;
+  serializeJson(doc, out);
+  return out;
+}
+
+bool parseAssistResponse(const char* body, size_t len, AssistReply& out, std::string& err) {
+  JsonDocument doc;
+  if (!parseJson(body, len, doc, err)) return false;
+  AssistReply r;
+  r.message = voiceText(doc["message"], 300);
+  for (JsonVariantConst p : doc["printers"].as<JsonArrayConst>()) {
+    if (r.printers.size() == kMaxVoicePrinters) break;
+    VoicePrinter v;
+    if (!readI64(p["id"], v.id) || v.id <= 0) {
+      err = "printer has no id";
+      return false;
+    }
+    v.name = voiceText(p["name"], 60);
+    if (blank(v.name)) v.name = "Printer " + std::to_string(v.id);
+    v.online = p["online"].is<bool>() && p["online"].as<bool>();
+    r.printers.push_back(v);
+  }
+  for (JsonVariantConst p : doc["proposals"].as<JsonArrayConst>()) {
+    if (r.proposals.size() == kMaxVoiceProposals) break;
+    VoiceProposal v;
+    if (p["id"].is<const char*>()) v.id = p["id"].as<const char*>();
+    if (!isValidProposalId(v.id)) {
+      err = "bad proposal id";
+      return false;
+    }
+    v.title = voiceText(p["title"], 80);
+    if (blank(v.title)) {
+      err = "proposal has no title";
+      return false;
+    }
+    v.detail = voiceText(p["detail"], 80);
+    if (!readIntClamped(p["copies"], 1, kMaxVoiceCopies, v.copies)) v.copies = 1;
+    r.proposals.push_back(v);
+  }
+  if (!r.proposals.empty() && r.printers.empty()) {
+    err = "no printers";
+    return false;
+  }
+  if (r.proposals.empty() && blank(r.message)) {
+    err = "nothing to show";
+    return false;
+  }
+  out = r;
+  return true;
+}
+
+std::string voicePrintBody(long long printerId, int copies) {
+  JsonDocument doc;
+  doc["printer_id"] = printerId;
+  doc["copies"] = std::max(1, std::min(kMaxVoiceCopies, copies));
+  std::string out;
+  serializeJson(doc, out);
+  return out;
+}
+
+bool parseVoicePrintResponse(const char* body, size_t len, VoicePrintResult& out, std::string& err) {
+  JsonDocument doc;
+  if (!parseJson(body, len, doc, err)) return false;
+  VoicePrintResult r;
+  if (!readI64(doc["job_id"], r.jobId)) {
+    err = "no job_id";
+    return false;
+  }
+  r.duplicate = doc["duplicate"].is<bool>() && doc["duplicate"].as<bool>();
+  out = r;
   return true;
 }
 

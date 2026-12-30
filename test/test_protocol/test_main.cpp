@@ -203,8 +203,68 @@ void test_backoff() {
   TEST_ASSERT_TRUE(classifyStatus(-1) == HttpOutcome::Transient);
 }
 
+template <class T, class F>
+static bool parses(F f, const std::string& body, T& out) {
+  std::string err;
+  bool ok = f(body.data(), body.size(), out, err);
+  TEST_ASSERT_EQUAL(ok, err.empty());
+  return ok;
+}
+
+void test_voice_requests() {
+  TEST_ASSERT_EQUAL_STRING("/games/42/voice/transcribe", voiceTranscribePath(42).c_str());
+  TEST_ASSERT_EQUAL_STRING("/games/42/voice/assist", voiceAssistPath(42).c_str());
+  TEST_ASSERT_EQUAL_STRING("/voice/proposals/aB-_9/print", voicePrintPath("aB-_9").c_str());
+  TEST_ASSERT_EQUAL_STRING("/voice/proposals/a%2Fb/print", voicePrintPath("a/b").c_str());
+  TEST_ASSERT_EQUAL_STRING("{\"request\":\"two \\\"humans\\\"\"}", assistRequestBody("two \"humans\"").c_str());
+  TEST_ASSERT_EQUAL_STRING("{\"printer_id\":3,\"copies\":2}", voicePrintBody(3, 2).c_str());
+}
+
+void test_voice_parse() {
+  std::vector<DeviceGame> games;
+  std::string err;
+  for (auto& c : {std::pair<const char*, bool>{"{\"games\":[],\"voice_print\":true}", true},
+                  {"{\"games\":[],\"voice_print\":false}", false},
+                  {"{\"games\":[]}", false},
+                  {"{\"games\":[],\"voice_print\":1}", false}}) {
+    bool v = !c.second;
+    TEST_ASSERT_TRUE(parseGamesResponse(c.first, strlen(c.first), games, err, &v));
+    TEST_ASSERT_EQUAL(c.second, v);
+  }
+  std::string text;
+  TEST_ASSERT_TRUE(parses(parseTranscribeResponse, "{\"text\":\"two h\xc3\xbcmans\"}", text));
+  TEST_ASSERT_EQUAL_STRING("two h\xc3\xbcmans", text.c_str());
+  for (const char* bad : {"", "{}", "{\"text\":\"\"}", "{\"text\":3}", "[]"}) TEST_ASSERT_FALSE(parses(parseTranscribeResponse, bad, text));
+
+  const std::string printers = "\"printers\":[{\"id\":3,\"name\":\"Kitchen\",\"online\":true},{\"id\":4,\"name\":\"Attic\",\"online\":false}]";
+  AssistReply a;
+  TEST_ASSERT_TRUE(parses(parseAssistResponse, "{\"message\":\"ok\"," + printers +
+      ",\"proposals\":[{\"id\":\"p-1\",\"title\":\"Human\",\"detail\":\"Token\",\"copies\":2,\"new\":1}]}", a));
+  TEST_ASSERT_EQUAL_STRING("ok", a.message.c_str());
+  TEST_ASSERT_EQUAL(2, (int)a.printers.size());
+  TEST_ASSERT_TRUE(a.printers[0].id == 3 && a.printers[0].online && !a.printers[1].online);
+  TEST_ASSERT_EQUAL(1, (int)a.proposals.size());
+  TEST_ASSERT_EQUAL(2, a.proposals[0].copies);
+  TEST_ASSERT_TRUE(parses(parseAssistResponse, "{\"message\":\"none\"," + printers + ",\"proposals\":[]}", a));
+  TEST_ASSERT_EQUAL(0, (int)a.proposals.size());
+  // Something to print needs a printer, and an id that can go into a path.
+  const std::string p = "{\"id\":\"p\",\"title\":\"Human\",\"detail\":\"\",\"copies\":1}";
+  TEST_ASSERT_FALSE(parses(parseAssistResponse, "{\"message\":\"ok\",\"printers\":[],\"proposals\":[" + p + "]}", a));
+  for (const char* id : {"", "../x", "a b", "..", "."})
+    TEST_ASSERT_FALSE(parses(parseAssistResponse, "{\"message\":\"ok\"," + printers + ",\"proposals\":[{\"id\":\"" + id +
+        "\",\"title\":\"Human\",\"copies\":1}]}", a));
+
+  VoicePrintResult r;
+  TEST_ASSERT_TRUE(parses(parseVoicePrintResponse, "{\"duplicate\":true,\"job_id\":41}", r));
+  TEST_ASSERT_TRUE(r.duplicate && r.jobId == 41);
+  TEST_ASSERT_FALSE(parses(parseVoicePrintResponse, "{}", r));
+  TEST_ASSERT_FALSE(parses(parseVoicePrintResponse, "<html>", r));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
+  RUN_TEST(test_voice_requests);
+  RUN_TEST(test_voice_parse);
   RUN_TEST(test_url_normalises);
   RUN_TEST(test_paths);
   RUN_TEST(test_pair_and_token);

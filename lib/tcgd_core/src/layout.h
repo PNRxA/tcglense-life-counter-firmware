@@ -113,4 +113,36 @@ inline bool offlineButtonAt(int x, int y) {
          dy <= kOfflineButtonH / 2 + slop;
 }
 
+// ---- voice print (voice.h) ------------------------------------------------------
+// The microphone on the game screen: in the centre disc under the total or,
+// with 1-2 seats, a button of its own clear of the totals and the battery.
+struct MicSpot {
+  int x, y;
+  int button;  // radius of the button drawn around it, 0 = none (it is in the disc)
+};
+MicSpot micSpot(const Layout& l);
+// Where the battery goes with 2 seats while the microphone is in the middle.
+constexpr int kBatteryBesideMicX = 250;
+// Does a touch start a voice print? The whole centre disc, or the button and a bit around it.
+bool micAt(const Layout& l, float x, float y);
+
+// The two buttons at the bottom of the voice screens.
+constexpr int kVoiceButtonDx = 63, kVoiceButtonY = 288, kVoiceButtonW = 118, kVoiceButtonH = 36;
+// 0 = left, 1 = right, -1 = neither.
+inline int voiceButtonAt(int x, int y) {
+  if (abs(y - kVoiceButtonY) > kVoiceButtonH / 2 + 6) return -1;
+  int dx = abs(x - kScreenW / 2);
+  if (dx > kVoiceButtonDx + kVoiceButtonW / 2 + 6 || dx < 3) return -1;
+  return x < kScreenW / 2 ? 0 : 1;
+}
+// The assistant's message in the review: a tap on it, or on the copies above
+// it (it is only two lines high), opens the whole of it.
+constexpr int kVoiceSaidTop = 160, kVoiceSaidBottom = 228;
+inline bool voiceSaidAt(int x, int y) { return x >= 0 && x < kScreenW && y >= kVoiceSaidTop && y <= kVoiceSaidBottom; }
+// The printer's row in the review.
+constexpr TapRow kVoicePrinterRow = {246, 250, 28};
+inline bool voicePrinterRowAt(int x, int y) {
+  return abs(x - kScreenW / 2) <= kVoicePrinterRow.w / 2 && abs(y - kVoicePrinterRow.y) <= kVoicePrinterRow.h / 2 + 3;
+}
+
 }  // namespace tcgd

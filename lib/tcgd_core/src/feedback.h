@@ -21,9 +21,9 @@ int backlightLevel(ScreenPower power, int percent, int full, int dim);
 
 // The backlight after `idleMs` without input: dimmed after `dimAfterSec`, off
 // after `offSec` (the settings, 0 = never); off wins, so it may never be dimmed.
-// Up while a setting is being edited: that ends by itself, and dimming would
-// spoil the preview.
-ScreenPower screenPower(uint64_t idleMs, int dimAfterSec, int offSec, bool editing);
+// Up while `keepAwake` (App::keepAwake()): a setting is being edited, where
+// dimming would spoil the preview, or a voice print is open. Both end by themselves.
+ScreenPower screenPower(uint64_t idleMs, int dimAfterSec, int offSec, bool keepAwake);
 
 // ---- vibration --------------------------------------------------------------------
 // In rising priority: of two effects due at once, the stronger one plays.
@@ -99,6 +99,9 @@ struct RingInput {
   int brightness = 100;                 // the setting, 0..100 %
   bool preview = false;                 // the setting is being changed: show previewColor
   uint16_t previewColor = 0;
+  // A voice print is open: all LEDs while it listens, one in four until it is
+  // done, all of them green once everything is sent. Steady, never blinking.
+  enum class Voice { None, Listening, Open, Sent } voice = Voice::None;
   bool offline = false;   // Wi-Fi is down
   bool retrying = false;  // the server doesn't answer
   bool inGame = false;    // the game screen, with a seat selected; then:

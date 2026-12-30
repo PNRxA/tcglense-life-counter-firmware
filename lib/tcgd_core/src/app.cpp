@@ -35,6 +35,12 @@ const char* screenName(Screen s) {
     case Screen::OfflineNew: return "offline-new";
     case Screen::OfflineReplace: return "offline-replace";
     case Screen::OfflineGame: return "offline-game";
+    case Screen::VoiceListening: return "voice-listening";
+    case Screen::VoiceWorking: return "voice-working";
+    case Screen::VoiceReview: return "voice-review";
+    case Screen::VoicePrinting: return "voice-printing";
+    case Screen::VoiceResult: return "voice-result";
+    case Screen::VoiceMessage: return "voice-message";
   }
   return "?";
 }
@@ -75,7 +81,8 @@ const char* noticeName(SyncNotice::Kind k) {
 }  // namespace
 
 App::App(const AppConfig& cfg, Storage& storage, Rng& rng, Logger log)
-    : cfg_(cfg), storage_(storage), rng_(rng), log_(std::move(log)), ids_(rng) {}
+    : cfg_(cfg), storage_(storage), rng_(rng), log_(std::move(log)), ids_(rng),
+      voice_(cfg.voice, rng, [this](const std::string& s) { this->log(s); }) {}
 
 void App::log(const std::string& s) {
   if (log_) log_(s);
@@ -100,6 +107,17 @@ bool App::paired() const {
 
 Screen App::screen() const {
   if (offlineOpen_) return offlineScreen_;
+  switch (voice_.state()) {
+    case VoiceState::Closed: break;
+    case VoiceState::Listening: return Screen::VoiceListening;
+    case VoiceState::Transcribing:
+    case VoiceState::Thinking: return Screen::VoiceWorking;
+    case VoiceState::Review: return Screen::VoiceReview;
+    case VoiceState::Printing: return Screen::VoicePrinting;
+    case VoiceState::Sent:
+    case VoiceState::Report: return Screen::VoiceResult;
+    case VoiceState::Message: return Screen::VoiceMessage;
+  }
   if (setupSettings_) return Screen::Settings;
   if (wifi_ == WifiState::Portal) return Screen::WifiSetup;
   if (!everOnline_) return Screen::WifiConnecting;
@@ -175,6 +193,8 @@ void App::setServer(const std::string& url, uint64_t nowMs) {
   pairing_ = Pairing();
   setGames({});
   gamesLoaded_ = false;
+  voice_.close("server");
+  voicePrint_ = false;
   start_ = StartRequest();
   for (int i = 0; i < 2; i++) {
     backoff_[i].reset();
@@ -208,6 +228,8 @@ void App::setWifi(WifiState st, uint64_t nowMs) {
     if (prev != WifiState::Up) log("WIFI up");
   } else {
     log(st == WifiState::Portal ? "WIFI portal" : "WIFI down");
+    if (st == WifiState::Portal) voice_.close("portal");  // the setup screen has to show
+    else voice_.wifiLost(nowMs);
   }
   touch();
 }
@@ -333,6 +355,8 @@ void App::wipeCredential(const std::string& why, uint64_t nowMs) {
   pairing_ = Pairing();
   setGames({});
   gamesLoaded_ = false;
+  voice_.close("unpaired");
+  voicePrint_ = false;
   start_ = StartRequest();
   setupSettings_ = false;
   screen_ = Screen::Pairing;
@@ -361,7 +385,7 @@ void App::drainNotices(GameSync& s, uint64_t nowMs) {
   }
 }
 
-void App::adopted(GameSync& s, const char* src) {
+void App::adopted(GameSync& s, const char* src, uint64_t nowMs) {
   const DeviceGame& g = s.game();
   log("GAME id=" + std::to_string(g.id) + " version=" + g.version + " status=" +
       (g.finished() ? "finished" : "active") + " lives=" + livesOf(g) + " src=" + src);
@@ -378,6 +402,7 @@ void App::adopted(GameSync& s, const char* src) {
       log("FINISHED game=" + std::to_string(g.id) + " results=" + res);
       finishedRematch_ = false;
       screen_ = Screen::Finished;
+      closeVoice("game-finished", nowMs);
     }
   }
   touch();
@@ -398,7 +423,7 @@ void App::openGame(long long gameId, const DeviceGame* known, uint64_t nowMs) {
   }
   screen_ = Screen::Game;
   log("OPEN game=" + std::to_string(gameId));
-  if (s.hasGame()) adopted(s, known && !needRead_ ? "list" : "cache");
+  if (s.hasGame()) adopted(s, known && !needRead_ ? "list" : "cache", nowMs);
   drainNotices(s, nowMs);
   touch();
 }
@@ -427,6 +452,7 @@ void App::gameGone(long long gameId, uint64_t nowMs) {
     needRead_ = false;
     toPicker(nowMs);
     toast("That game was deleted", nowMs);
+    closeVoice("game-deleted", nowMs);
   }
   std::vector<DeviceGame> left = games_;
   left.erase(std::remove_if(left.begin(), left.end(), [&](const DeviceGame& g) { return g.id == gameId; }), left.end());
@@ -479,6 +505,7 @@ void App::tick(uint64_t nowMs) {
     if (s->bufferedCount() + s->frozenCount() != before) touch();
   }
   reapSyncs();
+  voice_.tick(nowMs);
   if (offline_.tick(nowMs)) touch();
   if (offlineUnsaved_ && nowMs >= offlineRetryAtMs_ &&
       (nowMs - offlineLastTurnMs_ >= cfg_.offlineSaveQuietMs || nowMs - offlineFirstTurnMs_ >= cfg_.offlineSaveMaxMs))
@@ -505,11 +532,18 @@ bool App::nextRequest(Channel ch, uint64_t nowMs, HttpRequest& req, uint32_t& ti
   req.server = settings_.server;
   if (wifi_ != WifiState::Up) return false;
   if (out_[i].op != Op::None) return false;
-  if (nowMs < gate_[i]) return false;
+  if (ch != Channel::Voice && nowMs < gate_[i]) return false;
   if (settings_.server.empty()) return false;
   Outstanding o;
   o.credGen = credGen_;
 
+  if (ch == Channel::Voice) {
+    if (!paired() || !voice_.nextRequest(nowMs, req, timeoutMs)) return false;
+    req.bearer = settings_.token;
+    o.op = Op::Voice;
+    out_[i] = o;
+    return true;
+  }
   if (ch == Channel::Poll) {
     if (!pollWanted()) return false;
     GameSync* s = syncFor(openGameId_);
@@ -602,6 +636,12 @@ void App::onResponse(Channel ch, const HttpResponse& r, uint64_t nowMs) {
   Outstanding o = out_[(int)ch];
   out_[(int)ch] = Outstanding();
   if (o.op == Op::None) return;
+  if (o.op == Op::Voice) {
+    if (o.credGen == credGen_ && classifyStatus(r.status) == HttpOutcome::Unauthorized)
+      wipeCredential("This device was removed - pair it again", nowMs);
+    // Closed or cancelled meanwhile: dropped there.
+    return voice_.onResponse(r, nowMs);
+  }
   if (o.credGen != credGen_) {
     // Sent under a credential (or server) we no longer have: meaningless now.
     if (o.op == Op::Start) start_.inFlight = false;
@@ -639,7 +679,7 @@ void App::handlePoll(Outstanding& o, const HttpResponse& r, uint64_t nowMs) {
     return;
   }
   s->adopt(p.game);
-  adopted(*s, "poll");
+  adopted(*s, "poll", nowMs);
   drainNotices(*s, nowMs);
 }
 
@@ -702,7 +742,8 @@ void App::handleMain(Outstanding& o, const HttpResponse& r, uint64_t nowMs) {
     case Op::List: {
       if (oc == HttpOutcome::Unauthorized) return wipeCredential("This device was removed - pair it again", nowMs);
       std::vector<DeviceGame> list;
-      if (oc != HttpOutcome::Ok || !parseGamesResponse(r.body.data(), r.body.size(), list, err)) {
+      bool voicePrint = false;
+      if (oc != HttpOutcome::Ok || !parseGamesResponse(r.body.data(), r.body.size(), list, err, &voicePrint)) {
         listStale_ = true;
         HttpResponse e = r;
         if (!err.empty()) e.error = err;
@@ -711,6 +752,7 @@ void App::handleMain(Outstanding& o, const HttpResponse& r, uint64_t nowMs) {
       netOk(Channel::Main);
       setGames(std::move(list));
       gamesLoaded_ = true;
+      voicePrint_ = voicePrint;
       std::string ids;
       for (size_t i = 0; i < games_.size(); i++) ids += (i ? "," : "") + std::to_string(games_[i].id);
       log("GAMES n=" + std::to_string(games_.size()) + " ids=" + ids);
@@ -784,7 +826,7 @@ void App::handleMain(Outstanding& o, const HttpResponse& r, uint64_t nowMs) {
       if (o.gameId == openGameId_) needRead_ = false;
       if (s) {
         s->adopt(p.game);
-        adopted(*s, "read");
+        adopted(*s, "read", nowMs);
         drainNotices(*s, nowMs);
       }
       return;
@@ -811,7 +853,7 @@ void App::handleMain(Outstanding& o, const HttpResponse& r, uint64_t nowMs) {
       switch (v) {
         case WriteVerdict::Applied:
           netOk(Channel::Main);
-          adopted(*s, "write");
+          adopted(*s, "write", nowMs);
           break;
         case WriteVerdict::AppliedLate:
           netOk(Channel::Main);
@@ -843,6 +885,7 @@ void App::handleMain(Outstanding& o, const HttpResponse& r, uint64_t nowMs) {
 void App::onKnob(int steps, uint64_t nowMs) {
   if (steps == 0) return;
   if (offlineOpen_) return onOfflineKnob(steps, nowMs);
+  if (voice_.isOpen()) return voice_.onKnob(steps, nowMs);
   switch (screen()) {
     case Screen::Picker: {
       int f = std::max(0, std::min(pickerItems() - 1, pickerFocus_ + steps));
@@ -900,6 +943,7 @@ void App::onKnob(int steps, uint64_t nowMs) {
 void App::onGesture(const Gesture& g, uint64_t nowMs) {
   if (g.type == GestureType::None) return;
   if (offlineOpen_) return onOfflineGesture(g, nowMs);
+  if (voice_.isOpen()) return onVoiceGesture(g, nowMs);
   if (hasOfflineButton(screen()) && g.type == GestureType::Tap && offlineButtonAt(g.x, g.y)) return openOffline(nowMs);
   switch (screen()) {
     case Screen::WifiSetup:
@@ -971,11 +1015,48 @@ void App::onGameGesture(const Gesture& g, uint64_t nowMs) {
   if (g.type != GestureType::Tap) return;
   const GameSync* s = openSync();
   if (!s || !s->hasGame()) return;
+  if (cfg_.mic && voicePrint_ && !s->game().players.empty() && micAt(layout_, (float)g.x, (float)g.y)) {
+    if (voiceAvailable()) {
+      // A cancelled request can take a moment to let go of its recording.
+      if (voice_.requestOut()) return toast("Still cancelling - tap again", nowMs);
+      return voice_.open(openGameId_, nowMs);
+    }
+    if (layout_.centerR > 0) return toast("No Wi-Fi: can't print by voice", nowMs);
+    // With 1-2 seats there is no button then, only a seat.
+  }
   int seat = hitTest(layout_, (float)g.x, (float)g.y);
   if (seat >= 0 && seat < (int)s->game().players.size()) {
     selected_ = s->game().players[seat].id;
     touch();
   }
+}
+
+bool App::voiceAvailable() const {
+  if (!cfg_.mic || !voicePrint_ || !paired() || wifi_ != WifiState::Up || screen_ != Screen::Game) return false;
+  const GameSync* s = openSync();
+  return s && s->hasGame() && !s->game().finished() && !s->game().players.empty();
+}
+
+// The game under a voice print is gone or over. Prints already on their way
+// don't depend on it, and neither does what is there to be read about them.
+void App::closeVoice(const char* why, uint64_t nowMs) {
+  VoiceState s = voice_.state();
+  if (s == VoiceState::Closed || s == VoiceState::Printing || s == VoiceState::Sent || s == VoiceState::Report) return;
+  voice_.close(why);
+  if (openGameId_ != 0) toast("Game over - nothing was printed", nowMs);
+}
+
+void App::onVoiceGesture(const Gesture& g, uint64_t nowMs) {
+  if (g.type == GestureType::Tap && voice_.printOrRetryAt(g.x, g.y)) {
+    if (wifi_ != WifiState::Up) return toast("No Wi-Fi - try again in a moment", nowMs);
+    if (voice_.state() == VoiceState::Message) {
+      if (voice_.requestOut()) return toast("Still cancelling - tap again", nowMs);
+      if (!voiceAvailable()) return voice_.close("done");  // the game ended meanwhile
+    } else if (voice_.toPrint() == 0) {
+      return toast("Nothing to print: every one is at 0", nowMs);
+    }
+  }
+  voice_.onGesture(g, nowMs);
 }
 
 void App::onFinishedGesture(const Gesture& g, uint64_t nowMs) {

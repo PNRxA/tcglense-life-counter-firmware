@@ -102,6 +102,23 @@ Do these in order with `pio device monitor` open (USB CDC, 115200).
       while`. Router on: it reconnects within about 2.5 minutes; again, but
       leaving the local game: it reconnects at once. Save a new Wi-Fi in the setup
       page after such a pause: it must survive a restart.
+21. **Printing by voice.** Needs a server that offers it (`PRINT_ASSISTANT_ENABLED=true`)
+    and a paired printer; never tried on a real counter. In a tracked game:
+    - The microphone icon is in the middle. Tap it: the log says `voice print: internal
+      RAM … free`. Note that number, and the one after each `voice request done`. Close
+      to 0, or life changes failing meanwhile: raise `VOICE_MIN_FREE_INTERNAL`.
+    - The bars move when you speak and are nearly flat when it is quiet. Always flat, or
+      "no sound from the microphone": swap `PIN_MIC_CLK` and `PIN_MIC_DATA` in
+      `src/board_pins.h`; flat but alive: set `MIC_SLOT_LEFT` to 0.
+    - Speak at arm's length. `recorded … ms, loudness …` should say well over 40 (it was
+      400–800 elsewhere, from 1–2 m), and a silent room well below 40. If not, adjust
+      `kSilentRms` in `lib/tcgd_core/src/voice_audio.h`.
+    - *You said* shows your words, the first one included. If the start is missing, wait
+      for "Listening", or lower `kSettle`.
+    - Change a life total and tap the microphone at once: the change still reaches the app.
+    - Let 10 s run out, cancel while it works, leave a page alone for 90 s: nothing
+      prints. Then print two things: each comes out once.
+    - Repeat ten times in a row: the free RAM returns to the same value, no resets.
 
 Please report what you find (and fix [the hardware notes](hardware.md) and
 `src/board_pins.h`) so the assumptions there become facts.

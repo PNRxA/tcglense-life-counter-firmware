@@ -85,6 +85,19 @@ int fitScale(const Layout& l, const SeatRegion& r, size_t chars, int maxScale) {
   return 0;
 }
 
+MicSpot micSpot(const Layout& l) {
+  if (l.centerR > 0) return {(int)l.cx, (int)(l.cy + (l.centerR > 70 ? 60 : l.centerR > 64 ? 58 : 54)), 0};
+  if (l.seats == 2) return {(int)l.cx, 178, 16};
+  return {(int)l.cx, 320, 16};
+}
+
+bool micAt(const Layout& l, float x, float y) {
+  MicSpot m = micSpot(l);
+  float r = m.button ? m.button + 12.0f : l.centerR;
+  float dx = x - (m.button ? m.x : l.cx), dy = y - (m.button ? m.y : l.cy);
+  return dx * dx + dy * dy < r * r;
+}
+
 Layout layoutFor(int seats, int width, int height) {
   if (seats < 1) seats = 1;
   if (seats > 12) seats = 12;

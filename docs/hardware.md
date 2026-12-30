@@ -11,8 +11,8 @@ The parts, the pin maps with their sources, and what only a real device can conf
 | 2.4 GHz Wi-Fi | The ESP32-S3 has no 5 GHz radio. |
 | A TCGLense server with `LIFE_DEVICES_ENABLED=true` | `https://tcglense.com` by default, or your own instance. The server side is the TCGLense pull request for issue #852 (branch `feat/life-counter-device`). |
 
-The board's speaker, microphone and microSD slot are not used (the speaker
-amplifier is switched off at boot).
+The board's speaker and microSD slot are not used (the speaker amplifier is
+switched off at boot). The microphone is used for voice prints only.
 
 ## Sources
 
@@ -38,7 +38,8 @@ Nothing below was checked on a device by this project. Sources (tags used in
 | LED ring, WS2812 (GRB), on the battery rail | 0 (also the BOOT strap, read at reset only) | EH, ML (schematic), LM | high for pin and type; medium for the count (ML's schematic shows 12, EH and LM drive 13, so 13 are sent) |
 | Vibration, DRV2605L at I²C 0x5A + LRA motor | the touch bus (9 / 10); no enable pin | ML (hardware + schematic), LM | high for the chip, medium-high for the motor type |
 | Battery voltage, through a 10 k/10 k divider (×2) | 6 (ADC1, usable with Wi-Fi on) | EH, ML (pin), LJ (pin, divider; measured ~4.44 V with USB in, ~4.08 V on battery) | high for the pin, medium-high for the divider |
-| Unused: I²S DAC 3/45/42, PDM mic 4/5, microSD | | EH, ML | — |
+| Microphone, PDM (MSM261D4030H1CPM) | clock 5 (output), data 4 (input) | EH (`i2s_lrclk_pin: GPIO5`, `i2s_din_pin: GPIO4`, `pdm`), ML (schematic and the vendor's `pincfg.h`), VR (reads speech from it, levels below) | high for the pins; medium-high for the left slot (ML: L/R tied to GND, listed there as unconfirmed on hardware; VR reads the left one) |
+| Unused: I²S DAC 3/45/42, microSD | | EH, ML | — |
 
 - **Knob:** not a quadrature encoder and no push switch. Each detent pulls one
   of two lines LOW for one pulse (~50–80 ms; a few ms when spun fast), the
@@ -49,6 +50,25 @@ Nothing below was checked on a device by this project. Sources (tags used in
   sense.
 - **Battery:** no USB-present or charger-status pin, only the voltage. With USB in
   GPIO6 sees the charger's output, not the cell.
+- **Microphone:** `src/mic.cpp` drives it with ESP-IDF's PDM receiver (I2S0, the only
+  one that has it): 16 kHz mono 16-bit, left slot. It has no power switch of its own;
+  without a clock it sleeps, so the clock runs only while listening and the pin
+  is held LOW otherwise. VR measured a DC offset of ~1360 and speech at an RMS of only
+  400–800 (of 32767) from 1–2 m. So the recorder
+  (`lib/tcgd_core/src/voice_audio.*`) drops the first 150 ms (start-up, and the
+  motor's tick; the microphone's own start-up time wasn't found in a data sheet),
+  removes everything below ~50 Hz, and raises the whole clip by one factor, at most
+  16×, to an RMS of 6000, clipping what overflows. Below an RMS of 40 it counts as silence.
+- **Memory for a voice print:** the recording (320 KB) lives in PSRAM. What is short is
+  **internal** RAM: a third TLS session (two 16 KB buffers and ~10 KB of state,
+  which this Arduino core always takes from internal RAM), a 12 KB task stack (it
+  can't go to PSRAM: a `401` makes that task write flash) and, only while listening, 8 KB
+  of DMA buffers. About **57–65 KB by calculation, never measured.** All of it is
+  allocated when the user starts and freed when the last answer is in; the
+  connection is also dropped after 10 s unused, as on the review page. With
+  less than 72 KB free (`VOICE_MIN_FREE_INTERNAL` in `src/config.h`) the counter says so
+  instead of starting. The log prints the free amount at the start and after every
+  request.
 - **Display:** ST77916, RGB565, panel inverted (INVON in the table), colour
   order RGB, rotation 0, no offsets (ML hardware-confirmed; the vendor's
   xiaozhi config mirrors X/Y instead). The firmware sends the **vendor init
@@ -69,7 +89,11 @@ board has a second MCU (ESP32-U4WDH) that owns audio. One source treats its
 knob as **quadrature**; this firmware assumes the same two-pulse scheme as
 the Guition board (VR does too) — unverified. Its battery sense is GPIO1, but
 the sources disagree on the divider (×2 or ×3), so `PIN_BATTERY_ADC` is −1
-there: no battery indicator. The Guition clone of the
+there: no battery indicator. The second MCU owns the speaker, but two sources put a
+PDM **microphone** on the ESP32-S3 itself, clock 45 and data 46: the hardware
+explorer, which reports reading samples from it, and VR, which has the pins but
+leaves voice switched off as unverified. Both are strapping pins and nobody reports
+usable speech, so `PIN_MIC_CLK` / `PIN_MIC_DATA` are −1 there: no voice prints. The Guition clone of the
 Waveshare is the JC3636K**5**18, **not** the K718: don't mix the pin maps.
 
 ## Unverified — only real hardware can confirm
@@ -98,6 +122,10 @@ Waveshare is the JC3636K**5**18, **not** the K718: don't mix the pin maps.
 - battery indicator: the divider and ADC accuracy, the 4.3 V threshold for
   external power, how far load (radio, backlight, LEDs) pulls the level down, how
   well the curve fits the cell, and what the pin reads with no cell connected;
+- the microphone: that sound arrives at all with this clock and slot, how loud speech
+  is at arm's length, whether 150 ms is enough start-up, whether the silence limit suits
+  a noisy room, and whether speech recorded this way is understood;
+- internal RAM with three TLS sessions open, and the upload time of 320 KB;
 - the captive portal on iOS/Android; Wi-Fi reconnect behaviour;
 - power saving: that the panel wakes cleanly from sleep, that access points keep
   a counter whose modem sleeps longer, that Wi-Fi restarts after the radio was

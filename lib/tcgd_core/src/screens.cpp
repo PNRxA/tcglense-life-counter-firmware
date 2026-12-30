@@ -96,11 +96,41 @@ void battery(const BatteryStatus& b, int x, int y, uint16_t ground, Canvas& c) {
 // With `seats` life counters on screen: in the centre disc, above the seat's name.
 // With 1-2 seats there is none, so it goes under the name / on the line between
 // the halves, on a dark pill of its own.
-void gameBattery(const BatteryStatus& b, int seats, Canvas& c) {
+// With 2 seats and `mic` it moves aside: the microphone takes the middle.
+void gameBattery(const BatteryStatus& b, int seats, bool mic, Canvas& c) {
   if (b.source == PowerSource::Unknown) return;
   int y = seats >= 3 ? 131 : seats == 2 ? kCy : 290, w = batteryWidth(b);
-  if (seats <= 2) c.fillPill(kCx, y, w + 16, 18, color::kCenter);
-  battery(b, kCx - w / 2, y, color::kCenter, c);
+  int x = mic && seats == 2 ? kBatteryBesideMicX : kCx;
+  if (seats <= 2) c.fillPill(x, y, w + 16, 18, color::kCenter);
+  battery(b, x - w / 2, y, color::kCenter, c);
+}
+
+const char* const kMicBig[] = {
+    "....###....", "...#####...", "...#####...", "...#####...", "...#####...", "...#####...",
+    "...#####...", "#..#####..#", "#..#####..#", "#...###...#", "##.......##", ".##.....##.",
+    "..#######..", ".....#.....", ".....#.....", "..#######.."};
+const char* const kMicSmall[] = {"...###...", "...###...", "...###...", "...###...", "#..###..#", "#..###..#",
+                                 "#.......#", "##.....##", ".#######.", "....#....", "....#....", "..#####.."};
+
+template <int N>
+void drawMic(Canvas& c, const char* const (&rows)[N], int cx, int cy, int scale, uint16_t col) {
+  int w = 0;
+  while (rows[0][w]) w++;
+  int x0 = cx - w * scale / 2, y0 = cy - N * scale / 2;
+  for (int y = 0; y < N; y++)
+    for (int x = 0; x < w; x++)
+      if (rows[y][x] == '#') c.fillRect(x0 + x * scale, y0 + y * scale, scale, scale, col);
+}
+
+// "Tap here to print by voice", on the game screen.
+void gameMic(const Layout& l, Canvas& c) {
+  MicSpot m = micSpot(l);
+  if (m.button) {
+    c.fillCircle((float)m.x + 0.5f, (float)m.y + 0.5f, (float)m.button, color::kCenter);
+    c.fillRing((float)m.x + 0.5f, (float)m.y + 0.5f, (float)m.button - 1.5f, (float)m.button, color::kAccent);
+  }
+  if (l.centerR > 64 || m.button) drawMic(c, kMicBig, m.x, m.y, 1, color::kAccent);
+  else drawMic(c, kMicSmall, m.x, m.y, 1, color::kAccent);
 }
 
 // The bottom row of every other screen: the battery, then the version. Too
@@ -400,6 +430,228 @@ void finished(const App& app, Canvas& c) {
   c.drawText(kCx + 62, 288, app.starting() ? "..." : "Rematch", 2, color::kText);
 }
 
+// ---- voice print ------------------------------------------------------------------------
+
+// Characters of `scale` that fit in the round screen on each of the lines whose
+// centres are `y0`, `y0 + pitch`, ...
+std::vector<int> lineChars(int y0, int pitch, int n, int scale) {
+  std::vector<int> v;
+  for (int i = 0; i < n; i++) {
+    int y = y0 + i * pitch;
+    v.push_back((2 * halfWidthAt(y + (y < kCy ? -4 * scale : 4 * scale), 14) + scale) / (6 * scale));
+  }
+  return v;
+}
+
+constexpr int pitchOf(int scale) { return scale == 1 ? 13 : 10 * scale; }
+
+// `s` wrapped and centred between `top` and `bottom`, at the larger scale if
+// that shows all of it.
+void paragraph(Canvas& c, const std::string& s, int top, int bottom, uint16_t col) {
+  for (int scale : {2, 1}) {
+    int pitch = pitchOf(scale), most = (bottom - top) / pitch;
+    for (int n = 1; n <= most; n++) {
+      int y0 = (top + bottom - (n - 1) * pitch) / 2;
+      bool cut = false;
+      std::vector<std::string> lines = wrapText(s, lineChars(y0, pitch, n, scale), n, &cut);
+      if (cut && !(scale == 1 && n == most)) continue;
+      for (size_t i = 0; i < lines.size(); i++) c.drawText(kCx, y0 + (int)i * pitch, lines[i], scale, col);
+      return;
+    }
+  }
+}
+
+void voiceButton(Canvas& c, int side, const char* label, uint16_t ground, uint16_t col = color::kText) {
+  int x = kCx + (side == 0 ? -kVoiceButtonDx : side == 1 ? kVoiceButtonDx : 0);
+  c.fillPill(x, kVoiceButtonY, kVoiceButtonW, kVoiceButtonH, ground);
+  c.drawText(x, kVoiceButtonY, label, 2, col);
+}
+
+// Below the buttons, where a message would cover it.
+void voiceHint(const App& app, uint64_t nowMs, Canvas& c, const char* hint) {
+  if (app.message(nowMs).empty()) text(c, 318, hint, 1, color::kDim);
+}
+
+void voiceListening(const App& app, uint64_t nowMs, Canvas& c) {
+  const VoiceFlow& v = app.voice();
+  drawMic(c, kMicBig, kCx, 62, 3, v.hearing() ? color::kBad : color::kDim);
+  text(c, 112, v.hearing() ? "Listening" : "One moment...", 3, v.hearing() ? color::kText : color::kDim);
+  // The last levels, newest on the right.
+  constexpr int kPitch = 11, kBar = 7;
+  int x0 = kCx - VoiceFlow::kLevels * kPitch / 2 + (kPitch - kBar) / 2;
+  for (int i = 0; i < VoiceFlow::kLevels; i++) {
+    int h = 4 + v.levelAt(i) * 66 / 100;
+    c.fillRect(x0 + i * kPitch, 176 - h / 2, kBar, h, v.levelAt(i) ? color::kAccent : color::kDim);
+  }
+  text(c, 236, std::to_string((v.msLeft() + 999) / 1000) + " s left", 2, v.msLeft() <= 3000 ? color::kWarn : color::kText);
+  text(c, 268, "Say what to print", 1, color::kDim);
+  c.fillPill(kCx, kVoiceButtonY + 6, 118, 32, color::kSeatSelected);
+  c.drawText(kCx, kVoiceButtonY + 6, "Done", 2, color::kText);
+  voiceHint(app, nowMs, c, "Tap: done  Hold: cancel");
+}
+
+// Three dots, one of them lit in turn.
+void workingDots(const VoiceFlow& v, uint64_t nowMs, int y, Canvas& c) {
+  for (int i = 0; i < 3; i++)
+    c.fillCircle((float)(kCx - 26 + 26 * i), (float)y, 6, (int)(v.frame(nowMs) % 3) == i ? color::kAccent : color::kSeat);
+}
+
+void voiceWorking(const App& app, uint64_t nowMs, Canvas& c) {
+  const VoiceFlow& v = app.voice();
+  bool thinking = v.state() == VoiceState::Thinking;
+  text(c, 58, thinking ? "You said" : "Got it", 2, color::kAccent);
+  if (thinking) paragraph(c, "\"" + v.heard() + "\"", 84, 216, color::kText);
+  else text(c, 150, "Writing it down", 2, color::kText);
+  workingDots(v, nowMs, 238, c);
+  if (thinking) text(c, 264, "Looking for it - up to a minute", 1, color::kDim);
+  text(c, 288, "Nothing prints yet", 1, color::kDim);
+  voiceHint(app, nowMs, c, "Hold: cancel");
+}
+
+void voiceReview(const App& app, uint64_t nowMs, Canvas& c) {
+  const VoiceFlow& v = app.voice();
+  const VoiceProposal& p = v.reply().proposals[v.page()];
+  if (v.reading()) {
+    text(c, 44, "The assistant says", 1, color::kAccent);
+    paragraph(c, v.reply().message, 56, 306, color::kText);
+    voiceHint(app, nowMs, c, "Tap: back");
+    return;
+  }
+  text(c, 44, v.pages() > 1 ? "Print " + std::to_string(v.page() + 1) + "/" + std::to_string(v.pages()) + "?"
+                            : std::string("Print this?"),
+       2, color::kAccent);
+
+  // Title and detail, together in the middle of what is above the copies: at
+  // the larger scale and on as few lines as show all of it.
+  constexpr int kTop = 62, kBottom = 152;
+  std::vector<std::string> title, detail;
+  int scale = 2, y0 = 0;
+  auto place = [&](int s, int lines, int detailLines) {
+    bool cut = false, cutDetail = false;
+    int block = lines * pitchOf(s);
+    scale = s;
+    y0 = (kTop + kBottom - block - detailLines * pitchOf(1)) / 2 + pitchOf(s) / 2;
+    title = wrapText(p.title, lineChars(y0, pitchOf(s), lines, s), lines, &cut);
+    detail = wrapText(p.detail, lineChars(y0 + block, pitchOf(1), 2, 1), detailLines, &cutDetail);
+    return !cut && !cutDetail;
+  };
+  bool fits = false;
+  int most = p.detail.empty() ? 0 : 2;
+  for (int s = 2; s >= 1 && !fits; s--)
+    for (int lines = 1; lines <= 3 && !fits; lines++)
+      for (int d = std::min(1, most); d <= most && !fits; d++) fits = place(s, lines, d);
+  for (size_t i = 0; i < title.size(); i++)
+    c.drawText(kCx, y0 + (int)i * pitchOf(scale), title[i], scale, color::kText);
+  int yd = y0 + (int)title.size() * pitchOf(scale) - (scale == 2 ? 2 : 0);
+  for (size_t i = 0; i < detail.size(); i++) c.drawText(kCx, yd + (int)i * pitchOf(1), detail[i], 1, color::kSeatName);
+
+  std::string n = std::to_string(p.copies);
+  const char* unit = p.copies == 0 ? "skip" : p.copies == 1 ? "copy" : "copies";
+  int wn = textWidth(n.size(), 6), wu = textWidth(std::string(unit).size(), 2), x = kCx - (wn + 14 + wu) / 2;
+  uint16_t col = p.copies == 0 ? color::kWarn : color::kText;
+  c.drawText(x, 182, n, 6, col, Align::Left);
+  c.drawText(x + wn + 14, 190, unit, 2, col, Align::Left);
+
+  // What the assistant has to say about it. It may matter ("I couldn't find
+  // ..."), so one that doesn't fit is brighter and says how to read the rest.
+  static const std::string kMore = " Tap: read all";
+  bool cut = false;
+  std::vector<int> width = lineChars(213, 11, 2, 1);
+  std::vector<std::string> said = wrapText(v.reply().message, width, 2, &cut);
+  if (cut) {
+    width[1] -= (int)kMore.size();
+    said = wrapText(v.reply().message, width, 2);
+  }
+  for (size_t i = 0; i < said.size(); i++) {
+    int y = (said.size() == 1 ? 218 : 213) + (int)i * 11;
+    bool more = cut && i + 1 == said.size();
+    int w = textWidth(said[i].size() + (more ? kMore.size() : 0), 1), left = kCx - w / 2;
+    c.drawText(left, y, said[i], 1, cut ? color::kText : color::kDim, Align::Left);
+    if (more) c.drawText(left + w, y, kMore.substr(1), 1, color::kAccent, Align::Right);
+  }
+
+  const VoicePrinter& pr = v.printer();
+  bool several = v.reply().printers.size() > 1;
+  int maxW = kVoicePrinterRow.w - (several ? 44 : 24), y = kVoicePrinterRow.y;
+  if (several) {
+    c.fillPill(kCx, y, kVoicePrinterRow.w, kVoicePrinterRow.h, color::kSeat);
+    c.drawText(kCx + kVoicePrinterRow.w / 2 - 12, y, ">", 2, color::kAccent, Align::Right);
+  }
+  std::string name = asciiOnly(foldText("on " + pr.name));
+  std::string mark = pr.online ? "" : " offline";
+  int scaleN = textWidth(name.size() + mark.size(), 2) <= maxW ? 2 : 1;
+  if (scaleN == 1) name = fitText(name, maxW - textWidth(mark.size() + 1, 1), 1);
+  int w = textWidth(name.size() + mark.size(), scaleN), left = kCx - (several ? 10 : 0) - w / 2;
+  c.drawText(left, y, name, scaleN, color::kText, Align::Left);
+  if (!mark.empty()) c.drawText(left + w, y, mark.substr(1), scaleN, color::kWarn, Align::Right);
+
+  voiceButton(c, 0, "Cancel", color::kSeat);
+  bool print = v.lastPage(), able = !print || v.toPrint() > 0;
+  voiceButton(c, 1, print ? "Print" : "Next", !able ? color::kSeat : print ? color::kOk : color::kSeatSelected,
+              able ? color::kText : color::kDim);
+  voiceHint(app, nowMs, c, "Turn: copies  Hold: cancel");
+}
+
+void voicePrinting(const App& app, uint64_t nowMs, Canvas& c) {
+  const VoiceFlow& v = app.voice();
+  const PrintLine& l = v.lines()[v.printing()];
+  text(c, 72, "Sending", 2, color::kAccent);
+  if (v.lines().size() > 1)
+    text(c, 96, std::to_string(v.printing() + 1) + " of " + std::to_string(v.lines().size()), 1, color::kDim);
+  paragraph(c, std::to_string(l.proposal.copies) + "x " + l.proposal.title, 110, 210, color::kText);
+  workingDots(v, nowMs, 232, c);
+  if (v.stopping()) text(c, 262, "Stopping after this one", 1, color::kWarn);
+  else if (v.retrying()) text(c, 262, "No luck yet - trying again", 1, color::kWarn);
+  else text(c, 262, "to " + foldText(v.printer().name), 1, color::kDim);
+  if (!v.stopping()) voiceHint(app, nowMs, c, "Hold: stop");
+}
+
+void voiceResult(const App& app, uint64_t nowMs, Canvas& c) {
+  const VoiceFlow& v = app.voice();
+  if (v.state() == VoiceState::Sent) {
+    c.fillCircle(kCx, 112, 34, color::kOk);
+    for (int i = 0; i <= 14; i++) c.fillRect(kCx - 18 + i, 110 + i, 5, 5, color::kText);
+    for (int i = 0; i <= 24; i++) c.fillRect(kCx - 4 + i, 124 - i, 5, 5, color::kText);
+    paragraph(c, "Sent to " + v.printer().name, 158, 232, color::kText);
+    if (!v.printer().online) text(c, 250, "It is offline: switch it on", 1, color::kWarn);
+    voiceHint(app, nowMs, c, "Tap: back to the game");
+    return;
+  }
+  int n = (int)v.lines().size(), unknown = 0, queued = 0;
+  for (const PrintLine& l : v.lines()) {
+    unknown += l.outcome == PrintOutcome::Unknown;
+    queued += l.outcome == PrintOutcome::Queued;
+  }
+  text(c, 58, unknown ? "Check the printer" : queued ? "Not all sent" : "Not sent", 2, color::kWarn);
+  constexpr int kPitch = 33;
+  int y = 160 - (n - 1) * kPitch / 2;
+  for (const PrintLine& l : v.lines()) {
+    std::string what;
+    uint16_t col = color::kDim;
+    switch (l.outcome) {
+      case PrintOutcome::Queued: what = "Queued"; col = color::kOk; break;
+      case PrintOutcome::Refused: what = "Not printed: " + l.why; col = color::kBad; break;
+      case PrintOutcome::Unknown: what = "No answer - it may have printed"; col = color::kWarn; break;
+      default: what = "Not sent"; break;
+    }
+    text(c, y - 7, std::to_string(l.proposal.copies) + "x " + foldText(l.proposal.title), 1, color::kText);
+    text(c, y + 6, foldText(what), 1, col);
+    y += kPitch;
+  }
+  if (unknown) text(c, 254, "See what came out before you ask again", 1, color::kWarn);
+  voiceButton(c, 2, "OK", color::kSeatSelected);
+}
+
+void voiceMessage(const App& app, Canvas& c) {
+  const VoiceFlow& v = app.voice();
+  drawMic(c, kMicBig, kCx, 50, 1, color::kAccent);
+  bool heard = !v.heard().empty();
+  paragraph(c, v.message(), 66, heard ? 232 : 256, color::kText);
+  if (heard) text(c, 252, "You said \"" + foldText(v.heard()) + "\"", 1, color::kDim);
+  voiceButton(c, 0, "Try again", color::kSeatSelected);
+  voiceButton(c, 1, "Close", color::kSeat);
+}
+
 }  // namespace
 
 void renderGame(const DeviceGame& g, const int* lives, const int* pending, int selected, Canvas& c) {
@@ -455,6 +707,7 @@ void renderGame(const DeviceGame& g, const int* lives, const int* pending, int s
 
 void renderApp(const App& app, uint64_t nowMs, Canvas& c) {
   c.fill(color::kBg);
+  bool mic = app.screen() == Screen::Game && app.voiceAvailable();
   int counters = 0;  // the seats of the game on screen: they fill it, no room for anything else
   switch (app.screen()) {
     case Screen::WifiSetup: wifiSetup(app, c); break;
@@ -467,6 +720,12 @@ void renderApp(const App& app, uint64_t nowMs, Canvas& c) {
     case Screen::OfflineMenu: offlineMenu(app, c); break;
     case Screen::OfflineNew: offlineNew(app, nowMs, c); break;
     case Screen::OfflineReplace: offlineReplace(app, c); break;
+    case Screen::VoiceListening: voiceListening(app, nowMs, c); break;
+    case Screen::VoiceWorking: voiceWorking(app, nowMs, c); break;
+    case Screen::VoiceReview: voiceReview(app, nowMs, c); break;
+    case Screen::VoicePrinting: voicePrinting(app, nowMs, c); break;
+    case Screen::VoiceResult: voiceResult(app, nowMs, c); break;
+    case Screen::VoiceMessage: voiceMessage(app, c); break;
     case Screen::OfflineGame:
       counters = app.offlineGame().seats();
       offlineGame(app.offlineGame(), c);
@@ -485,6 +744,7 @@ void renderApp(const App& app, uint64_t nowMs, Canvas& c) {
         pend[i] = s->pending(g.players[i].id);
       }
       renderGame(g, lives, pend, app.selectedSeatIndex(), c);
+      if (mic) gameMic(app.layout(), c);
       if (app.unsentChanges() > 0 && app.wifi() != WifiState::Up) {
         c.fillPill(kCx, 340, 110, 16, color::kWarn);
         c.drawText(kCx, 340, std::to_string(app.unsentChanges()) + " unsent", 1, color::kBg);
@@ -492,7 +752,7 @@ void renderApp(const App& app, uint64_t nowMs, Canvas& c) {
       break;
     }
   }
-  if (counters > 0) gameBattery(app.battery(), counters, c);
+  if (counters > 0) gameBattery(app.battery(), counters, mic, c);
   else footer(app, c);
   statusRing(app, nowMs, c);
   // Clear of the "Local game" button and of the lower seats.

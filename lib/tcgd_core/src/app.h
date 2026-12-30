@@ -10,6 +10,8 @@
 //     Main carries pairing, the game list, starts, reads and life writes;
 //     Poll carries only the 25 s long poll - a separate connection, so a
 //     knob turn never waits behind it;
+//   * with a microphone, records while voice().mic() says so and runs a third
+//     worker, for Voice, but only while voiceBusy();
 //   * renders it (screens.h) whenever revision() changes.
 // Calls must be serialised (one mutex); nothing here blocks.
 #pragma once
@@ -29,10 +31,12 @@
 #include "offline_game.h"
 #include "platform.h"
 #include "protocol.h"
+#include "voice.h"
 
 namespace tcgd {
 
-enum class Channel { Main = 0, Poll = 1 };
+enum class Channel { Main = 0, Poll = 1, Voice = 2 };
+constexpr int kChannels = 3;
 
 enum class WifiState { Connecting, Portal, Up };
 
@@ -51,6 +55,13 @@ enum class Screen {
   OfflineNew,      // players / starting life, then Start
   OfflineReplace,  // starting would delete the saved game: keep / replace
   OfflineGame,     // the game screen, on the counter alone
+  // Voice print (voice.h): an overlay over the game screen.
+  VoiceListening,
+  VoiceWorking,    // the recording is being written down, then the assistant thinks
+  VoiceReview,     // what it would print: copies, printer, Print / Cancel
+  VoicePrinting,
+  VoiceResult,     // sent, or what became of each print
+  VoiceMessage,    // something the server or the assistant has to say
 };
 const char* screenName(Screen s);
 // Has the "Local game" button (layout.h: offlineButtonAt()).
@@ -60,6 +71,8 @@ struct AppConfig {
   std::string model = "jc3636k718c";  // reported at /pair (<= 40 chars)
   std::string firmware = "0.0.0";
   bool ledRing = false;  // there is an LED ring: offer its brightness in the settings
+  bool mic = false;      // there is a microphone: offer voice prints if the server does
+  VoiceConfig voice;
   int listLimit = 12;
   uint32_t listRefreshMs = 15000;  // re-list while the picker is shown
   uint32_t messageMs = 4000;       // how long a toast stays up
@@ -148,7 +161,7 @@ class App {
   const std::string& serverError() const { return serverError_; }  // for the setup screen
 
   // ---- state for rendering / tests ---------------------------------------------
-  uint32_t revision() const { return revision_; }  // bumps on any visible change
+  uint32_t revision() const { return revision_ + voice_.revision(); }  // bumps on any visible change
   Screen screen() const;
   WifiState wifi() const { return wifi_; }
   const BatteryStatus& battery() const { return battery_; }
@@ -209,13 +222,33 @@ class App {
   static constexpr int kOfflineMenuItems = 3;  // Resume, New game, Back
   bool offlineReplaceFocused() const { return offlineReplaceFocus_; }  // false: "Keep"
 
+  // Voice print. Available: the server offers it, there is a microphone, Wi-Fi is
+  // up and a server game is on screen. Only then does the game screen show it.
+  bool voiceAvailable() const;
+  const VoiceFlow& voice() const { return voice_; }
+  // Something is open, or a request is still out: the platform keeps the
+  // recording and the Voice worker until this ends.
+  bool voiceBusy() const { return voice_.isOpen() || voice_.requestOut(); }
+  // The microphone's side of it, see VoiceFlow.
+  void onMicLevel(uint32_t recording, uint32_t ms, int level, uint64_t nowMs) {
+    voice_.onMicLevel(recording, ms, level, nowMs);
+  }
+  void onMicClip(uint32_t recording, const int16_t* pcm, size_t samples, bool silent, uint64_t nowMs) {
+    voice_.onMicClip(recording, pcm, samples, silent, nowMs);
+  }
+  void onMicFailed(uint32_t recording, const std::string& why, uint64_t nowMs) {
+    voice_.onMicFailed(recording, why, nowMs);
+  }
+  // The screen stays lit whatever the idle time: both end by themselves.
+  bool keepAwake() const { return editing() || voice_.isOpen(); }
+
   // Status line
   bool backingOff(uint64_t nowMs) const;  // the server is unreachable / erroring
   size_t unsentChanges() const;           // frozen + accumulating, every game
   const std::string& message(uint64_t nowMs) const;  // current toast ("" = none)
 
  private:
-  enum class Op { None, Pair, Token, List, Start, Read, Write, Poll };
+  enum class Op { None, Pair, Token, List, Start, Read, Write, Poll, Voice };
   struct Outstanding {
     Op op = Op::None;
     uint32_t credGen = 0;
@@ -249,13 +282,15 @@ class App {
   void leaveGame(uint64_t nowMs);
   void toPicker(uint64_t nowMs);
   void gameGone(long long gameId, uint64_t nowMs);
-  void adopted(GameSync& s, const char* src);
+  void adopted(GameSync& s, const char* src, uint64_t nowMs);
   void drainNotices(GameSync& s, uint64_t nowMs);
   void reapSyncs();
   void requestStart(const std::string& body, uint64_t nowMs);
   void handleMain(Outstanding& o, const HttpResponse& r, uint64_t nowMs);
   void handlePoll(Outstanding& o, const HttpResponse& r, uint64_t nowMs);
   void onGameGesture(const Gesture& g, uint64_t nowMs);
+  void closeVoice(const char* why, uint64_t nowMs);
+  void onVoiceGesture(const Gesture& g, uint64_t nowMs);
   void onPickerGesture(const Gesture& g, uint64_t nowMs);
   void onNewGameGesture(const Gesture& g, uint64_t nowMs);
   void onFinishedGesture(const Gesture& g, uint64_t nowMs);
@@ -296,7 +331,8 @@ class App {
   std::string message_;
   uint64_t messageUntil_ = 0;
 
-  Outstanding out_[2];
+  Outstanding out_[kChannels];
+  // Not for Voice: it never retries but for prints, which it times itself.
   Backoff backoff_[2] = {Backoff(2000, 300000), Backoff(2000, 300000)};
   uint64_t gate_[2] = {0, 0};  // no request on the channel before this
   bool failing_[2] = {false, false};
@@ -335,6 +371,8 @@ class App {
   OfflineForm offlineForm_;
   int offlineMenuFocus_ = 0;
   bool offlineReplaceFocus_ = false;
+  VoiceFlow voice_;
+  bool voicePrint_ = false;  // the last game list said the server can do it
   std::string offlineSaved_;      // as in flash
   bool offlineUnsaved_ = false;   // turned (or a save failed) since the last save
   uint64_t offlineFirstTurnMs_ = 0, offlineLastTurnMs_ = 0;

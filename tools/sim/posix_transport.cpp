@@ -94,9 +94,11 @@ tcgd::HttpResponse PosixTransport::send(const tcgd::HttpRequest& req, uint32_t t
                     "\r\nAccept: application/json\r\nConnection: close\r\n";
   if (!req.bearer.empty()) msg += "Authorization: Bearer " + req.bearer + "\r\n";
   if (std::string(req.method) == "POST") {
-    msg += "Content-Type: application/json\r\nContent-Length: " + std::to_string(req.body.size()) + "\r\n";
+    size_t n = req.data ? req.dataLen : req.body.size();
+    msg += std::string("Content-Type: ") + req.contentType + "\r\nContent-Length: " + std::to_string(n) + "\r\n";
   }
   msg += "\r\n" + req.body;
+  if (req.data) msg.append((const char*)req.data, req.dataLen);
   size_t off = 0;
   while (off < msg.size()) {
     ssize_t n = ::send(fd, msg.data() + off, msg.size() - off, MSG_NOSIGNAL);
@@ -118,8 +120,14 @@ tcgd::HttpResponse PosixTransport::send(const tcgd::HttpRequest& req, uint32_t t
       r.error = "read timeout";
       return r;
     }
+    if (abort) {
+      close(fd);
+      r.status = -3;
+      r.error = "cancelled";
+      return r;
+    }
     pollfd p{fd, POLLIN, 0};
-    int pr = poll(&p, 1, (int)left);
+    int pr = poll(&p, 1, (int)(left < 50 ? left : 50));
     if (pr <= 0) continue;
     ssize_t n = recv(fd, buf, sizeof(buf), 0);
     if (n < 0) {
@@ -168,8 +176,12 @@ tcgd::HttpResponse PosixTransport::send(const tcgd::HttpRequest& req, uint32_t t
     body.swap(d);
   }
   r.body = body;
-  if (req.path.size() > 5 && req.path.compare(req.path.size() - 5, 5, "/life") == 0 && loseLifeResponses > 0) {
-    loseLifeResponses--;
+  auto endsWith = [&](const std::string& end) {
+    return req.path.size() > end.size() && req.path.compare(req.path.size() - end.size(), end.size(), end) == 0;
+  };
+  std::atomic<int>& lose = endsWith("/print") ? losePrintResponses : loseLifeResponses;
+  if ((endsWith("/life") || endsWith("/print")) && lose > 0) {
+    lose--;
     tcgd::HttpResponse lost;
     lost.status = -1;
     lost.error = "simulated lost response (the server answered " + std::to_string(r.status) + ")";

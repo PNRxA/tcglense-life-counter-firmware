@@ -131,4 +131,10 @@ std::string lifePath(long long gameId, long long playerId) {
   return "/games/" + std::to_string(gameId) + "/players/" + std::to_string(playerId) + "/life";
 }
 
+std::string voiceTranscribePath(long long gameId) { return "/games/" + std::to_string(gameId) + "/voice/transcribe"; }
+std::string voiceAssistPath(long long gameId) { return "/games/" + std::to_string(gameId) + "/voice/assist"; }
+std::string voicePrintPath(const std::string& proposalId) {
+  return "/voice/proposals/" + percentEncode(proposalId) + "/print";
+}
+
 }  // namespace tcgd

@@ -86,8 +86,10 @@ struct DeviceGame {
   int seatIndexOf(long long playerId) const;  // -1 if not a seat
 };
 
-// GET /games -> {"games": DeviceGame[]}
-bool parseGamesResponse(const char* body, size_t len, std::vector<DeviceGame>& out, std::string& err);
+// GET /games -> {"games": DeviceGame[], "voice_print": bool}. `voicePrint` (may
+// be null): the server can take voice prints; false when it says nothing.
+bool parseGamesResponse(const char* body, size_t len, std::vector<DeviceGame>& out, std::string& err,
+                        bool* voicePrint = nullptr);
 // POST /games 201 -> {"game": DeviceGame}
 bool parseGameEnvelope(const char* body, size_t len, DeviceGame& out, std::string& err);
 
@@ -117,6 +119,44 @@ std::string rematchBody(long long fromGameId);
 std::string lifeBody(int delta, const std::string& changeId);
 // 8-64 characters of A-Z a-z 0-9 _ -
 bool isValidChangeId(const std::string& id);
+
+// ---- voice print ----------------------------------------------------------------
+constexpr size_t kMaxVoiceChars = 500;      // the heard text, in characters
+constexpr size_t kMaxVoicePrinters = 5;
+constexpr size_t kMaxVoiceProposals = 5;
+constexpr int kMaxVoiceCopies = 10;
+
+// POST /games/{id}/voice/transcribe 200 -> {"text": "..."}
+bool parseTranscribeResponse(const char* body, size_t len, std::string& text, std::string& err);
+// {"request": "..."}
+std::string assistRequestBody(const std::string& request);
+
+struct VoicePrinter {
+  long long id = 0;
+  std::string name;
+  bool online = false;
+};
+struct VoiceProposal {
+  std::string id;  // opaque; also what makes a repeated print harmless
+  std::string title, detail;
+  int copies = 1;  // 1-10
+};
+struct AssistReply {
+  std::string message;
+  std::vector<VoicePrinter> printers;    // preferred first; at least one if there are proposals
+  std::vector<VoiceProposal> proposals;  // none: there is only the message
+};
+// POST /games/{id}/voice/assist 200. Refuses proposals it couldn't print.
+bool parseAssistResponse(const char* body, size_t len, AssistReply& out, std::string& err);
+
+// {"printer_id": n, "copies": c}
+std::string voicePrintBody(long long printerId, int copies);
+struct VoicePrintResult {
+  bool duplicate = false;
+  long long jobId = 0;
+};
+// POST /voice/proposals/{id}/print 200 -> {"duplicate", "job_id"}
+bool parseVoicePrintResponse(const char* body, size_t len, VoicePrintResult& out, std::string& err);
 
 // ---- errors -------------------------------------------------------------------
 // {"error": "...", "code": "..."} - both optional; never branch on `message`.

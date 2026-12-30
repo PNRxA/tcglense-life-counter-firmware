@@ -6,9 +6,10 @@ inside a rotary knob, into a life counter for
 app. Turn the knob to change a player's life: every change lands in the app's
 own game history (undo, play stats, deck records, league standings), and changes
 made in the app show up on the counter within a moment. Without Wi-Fi or an
-account it still keeps score in a local game.
+account it still keeps score in a local game. With a thermal printer paired to
+your account, tap the middle of the screen and [say what to print](docs/usage.md#printing-by-voice).
 
-![The main screens: Wi-Fi setup, pairing, game list, new game, a four-player game, a local game, settings and results](docs/screens.png)
+![The main screens: Wi-Fi setup, pairing, game list, new game, a four-player game, a local game, settings, results, and a voice print: listening, what was heard, checking it, sent](docs/screens.png)
 
 See also [the game screen for 1 to 12 seats](docs/layouts.png).
 
@@ -16,7 +17,7 @@ See also [the game screen for 1 to 12 seats](docs/layouts.png).
 > **Little of this has been confirmed on real hardware.** v0.2.1 starts on the
 > Guition board, on USB-C and on battery. Nothing else has been recorded as
 > checked, and nobody has tried the Waveshare board. Display, touch, knob
-> direction, LEDs and battery reading are all unverified. Work through the
+> direction, LEDs, battery reading and the microphone are all unverified. Work through the
 > [first power-on checklist](docs/power-on-checklist.md) before trusting it, and
 > expect to adjust `src/board_pins.h`. See also
 > [what has been tested](docs/development.md#what-has-been-tested).
@@ -57,6 +58,7 @@ See also [the game screen for 1 to 12 seats](docs/layouts.png).
 | Tap | Select a seat, open a game or confirm |
 | Long press (about 0.8 s) or swipe right | Go back |
 | Long press on the game list, the pairing screen or the first Wi-Fi setup screen | Open Settings |
+| Tap the middle of a game (microphone icon) | [Print by voice](docs/usage.md#printing-by-voice), where the server offers it. The recording is sent to your TCGLense server, which has ElevenLabs turn it into text and Anthropic's Claude find the cards |
 | Tap *Local game* | Play without Wi-Fi or an account; saved on the counter, never uploaded |
 
 The ring around the edge of the screen shows the status:

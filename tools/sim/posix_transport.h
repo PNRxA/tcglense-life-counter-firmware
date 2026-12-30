@@ -14,6 +14,9 @@ class PosixTransport : public tcgd::Transport {
   // Test hook: the next N life writes reach the server, but their answers are
   // thrown away and reported as a transport error (a lost response).
   std::atomic<int> loseLifeResponses{0};
+  std::atomic<int> losePrintResponses{0};  // likewise for voice prints
+  // Set while the request that is out was cancelled: send() then gives up on it.
+  std::atomic<bool> abort{false};
 
  private:
   std::string host_, port_, prefix_;
