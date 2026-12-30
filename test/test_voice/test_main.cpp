@@ -719,6 +719,201 @@ void test_wifi_loss() {
   }
 }
 
+// ---- a caller whose clock lags ------------------------------------------------------------------------
+
+namespace {
+// What loop() does with a time it read just before the voice task's last call.
+void lateTick(Rig& r, uint64_t by = 1) { r.app.tick(r.now - by); }
+void lateTap(Rig& r, int x, int y, uint64_t by = 1) {
+  Gesture g;
+  g.type = GestureType::Tap;
+  g.x = x;
+  g.y = y;
+  r.app.onGesture(g, r.now - by);
+}
+constexpr int kRightX = 180 + kVoiceButtonDx, kLeftX = 180 - kVoiceButtonDx;
+}  // namespace
+
+void test_older_time_while_listening_and_working() {
+  for (uint64_t by : {1, 50, 900}) {
+    Rig r;
+    r.listen();
+    lateTick(r, by);
+    EXPECT_SCREEN("voice-listening", r.app);
+    r.tick(1000);
+    uint32_t rec = r.app.voice().mic();
+    r.app.onMicLevel(rec, 900, 50, r.now);
+    lateTick(r, by);
+    EXPECT_SCREEN("voice-listening", r.app);
+    TEST_ASSERT_EQUAL(0, r.logged("VOICE_MIC_FAILED"));
+    lateTap(r, 180, 180, by);
+    EXPECT_SCREEN("voice-working", r.app);
+    r.now += 5;
+    r.app.onMicClip(rec, r.pcm.data(), r.pcm.size(), false, r.now);
+    lateTick(r, by);
+    r.expectVoice("/games/42/voice/transcribe");
+    lateTick(r, by);
+    r.now += 1000;
+    r.voice(200, "{\"text\":\"x\"}");
+    lateTick(r, by);
+    EXPECT_SCREEN("voice-working", r.app);
+    TEST_ASSERT_TRUE(r.app.voice().frame(r.now - by) < 10);  // the animation, too
+    r.expectVoice("/games/42/voice/assist");
+    lateTick(r, by);
+    EXPECT_SCREEN("voice-working", r.app);
+    TEST_ASSERT_FALSE(r.app.voice().abortRequest());
+  }
+}
+
+void test_older_time_never_prints_or_closes() {
+  for (uint64_t by : {1, 50, 900}) {
+    Rig r;
+    r.record();
+    r.expectVoice("/games/42/voice/transcribe");
+    r.now += 1000;
+    r.voice(200, "{\"text\":\"x\"}");
+    r.expectVoice("/games/42/voice/assist");
+    r.now += 1000;
+    r.voice(200, assistJson(proposal("a", "Human")));
+    lateTick(r, by);
+    EXPECT_SCREEN("voice-review", r.app);
+    lateTap(r, kRightX, kVoiceButtonY, by);  // nobody has read it yet
+    lateTap(r, kLeftX, kVoiceButtonY, by);
+    EXPECT_SCREEN("voice-review", r.app);
+    TEST_ASSERT_TRUE(r.idle());
+    r.app.onKnob(1, r.now - by);
+    lateTick(r, by);
+    EXPECT_SCREEN("voice-review", r.app);
+  }
+}
+
+void test_older_time_while_printing() {
+  Rig r;
+  r.toReview(proposal("a", "Human") + "," + proposal("b", "Clue"));
+  r.right();
+  r.right();
+  lateTick(r);
+  r.expectVoice("/voice/proposals/a/print");
+  r.now += 500;
+  r.voice(200, kPrinted);
+  lateTick(r);  // the second one has only just begun
+  EXPECT_SCREEN("voice-printing", r.app);
+  r.expectVoice("/voice/proposals/b/print");
+  r.now += 500;
+  r.app.onResponse(Channel::Voice, resp(-11), r.now - 1);
+  lateTick(r);
+  EXPECT_SCREEN("voice-printing", r.app);
+  r.tick(2000);
+  r.expectVoice("/voice/proposals/b/print");
+  r.voice(200, kPrinted);
+  lateTick(r);
+  lateTap(r, 180, 180);
+  EXPECT_SCREEN("voice-result", r.app);
+  TEST_ASSERT_EQUAL_STRING("QQ", r.outcomes().c_str());
+
+  // The report and a message neither close nor take a tap at once.
+  Rig q;
+  q.toReview(proposal("a", "Human"));
+  q.right();
+  q.expectVoice("/voice/proposals/a/print");
+  q.now += 500;
+  q.voice(404, "{\"error\":\"not found\"}");
+  lateTick(q);
+  lateTap(q, 180, kVoiceButtonY);
+  EXPECT_SCREEN("voice-result", q.app);
+  Rig m;
+  m.record();
+  m.expectVoice("/games/42/voice/transcribe");
+  m.now += 500;
+  m.voice(503, "{\"error\":\"busy\"}");
+  lateTick(m);
+  lateTap(m, kRightX, kVoiceButtonY);
+  lateTap(m, kLeftX, kVoiceButtonY);
+  EXPECT_SCREEN("voice-message", m.app);
+}
+
+// ---- print_unknown, the whole message, sentences ---------------------------------------------------------
+
+void test_print_unknown_is_a_lost_answer() {
+  const std::string unknown = "{\"error\":\"it may or may not print\",\"code\":\"print_unknown\"}";
+  {  // the same id again, and a 200 settles it
+    Rig r;
+    r.toReview(proposal("a", "Human"));
+    r.right();
+    std::string body = r.expectVoice("/voice/proposals/a/print").body;
+    r.voice(503, unknown);
+    r.tick(2000);
+    TEST_ASSERT_EQUAL_STRING(body.c_str(), r.expectVoice("/voice/proposals/a/print").body.c_str());
+    r.voice(200, "{\"duplicate\":true,\"job_id\":41}");
+    TEST_ASSERT_EQUAL_STRING("Q", r.outcomes().c_str());
+  }
+  {  // to the end
+    Rig r;
+    r.toReview(proposal("a", "Human") + "," + proposal("b", "Clue"));
+    r.right();
+    r.right();
+    TEST_ASSERT_TRUE(runOut(r, 503, unknown) >= 4);
+    TEST_ASSERT_EQUAL_STRING("UN", r.outcomes().c_str());
+  }
+  // Nothing but a 200 settles it afterwards.
+  for (int status : {404, 422, 503}) {
+    Rig r;
+    r.toReview(proposal("a", "Human"));
+    r.right();
+    r.expectVoice("/voice/proposals/a/print");
+    r.voice(503, unknown);
+    r.tick(2000);
+    runOut(r, status, "{\"error\":\"no\"}");
+    TEST_ASSERT_EQUAL_STRING("U", r.outcomes().c_str());
+  }
+}
+
+void test_whole_message_never_prints() {
+  const int y = (kVoiceSaidTop + kVoiceSaidBottom) / 2;
+  Rig r;
+  r.toReview(proposal("a", "Human"));
+  r.tick(1000);
+  r.tap(180, y);
+  TEST_ASSERT_TRUE(r.app.voice().reading());
+  r.app.onKnob(3, r.now);
+  TEST_ASSERT_EQUAL(1, r.app.voice().reply().proposals[0].copies);  // not changed unseen
+  r.tick(1000);
+  r.tap(kRightX, kVoiceButtonY);  // where Print was
+  TEST_ASSERT_FALSE(r.app.voice().reading());
+  EXPECT_SCREEN("voice-review", r.app);
+  r.tick(300);
+  r.tap(kRightX, kVoiceButtonY);
+  r.tap(kLeftX, kVoiceButtonY);
+  EXPECT_SCREEN("voice-review", r.app);
+  TEST_ASSERT_TRUE(r.idle());
+  for (GestureType t : {GestureType::LongPress, GestureType::SwipeRight}) {
+    r.tap(180, y);
+    TEST_ASSERT_TRUE(r.app.voice().reading());
+    r.gesture(t);
+    TEST_ASSERT_FALSE(r.app.voice().reading());
+    EXPECT_SCREEN("voice-review", r.app);
+  }
+  r.tap(180, y);
+  r.tick(90000);  // left alone
+  EXPECT_SCREEN("game", r.app);
+  TEST_ASSERT_FALSE(r.app.voice().reading());
+  TEST_ASSERT_TRUE(r.idle());
+}
+
+void test_sentences_begin_with_a_capital() {
+  Rig r;
+  r.record();
+  r.expectVoice("/games/42/voice/transcribe");
+  r.voice(404, "{\"error\":\"not found\"}");
+  TEST_ASSERT_EQUAL_STRING("Not found", r.app.voice().message().c_str());
+  Rig q;
+  q.toReview(proposal("a", "Human"));
+  q.right();
+  q.expectVoice("/voice/proposals/a/print");
+  q.voice(404, "{\"error\":\"\xc3\xa9tat inconnu\"}");
+  TEST_ASSERT_EQUAL_STRING("\xc3\xa9tat inconnu", q.app.voice().lines()[0].why.c_str());  // only ASCII
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_recorder_cleans_up);
@@ -742,5 +937,11 @@ int main(int, char**) {
   RUN_TEST(test_game_over_underneath);
   RUN_TEST(test_unpaired_and_server_change);
   RUN_TEST(test_wifi_loss);
+  RUN_TEST(test_older_time_while_listening_and_working);
+  RUN_TEST(test_older_time_never_prints_or_closes);
+  RUN_TEST(test_older_time_while_printing);
+  RUN_TEST(test_print_unknown_is_a_lost_answer);
+  RUN_TEST(test_whole_message_never_prints);
+  RUN_TEST(test_sentences_begin_with_a_capital);
   return UNITY_END();
 }

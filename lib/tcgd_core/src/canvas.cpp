@@ -180,6 +180,16 @@ std::string foldText(const std::string& s) {
       "D", "N", "O", "O", "O", "O", "O",  "x", "O", "U", "U", "U", "U", "Y", "Th", "ss",
       "a", "a", "a", "a", "a", "a", "ae", "c", "e", "e", "e", "e", "i", "i", "i", "i",
       "d", "n", "o", "o", "o", "o", "o",  "/", "o", "u", "u", "u", "u", "y", "th", "y"};
+  // U+0100..U+017F, Latin Extended-A.
+  static const char* const kExtended[128] = {
+      "A", "a", "A", "a", "A", "a", "C", "c", "C", "c", "C", "c", "C", "c", "D", "d",
+      "D", "d", "E", "e", "E", "e", "E", "e", "E", "e", "E", "e", "G", "g", "G", "g",
+      "G", "g", "G", "g", "H", "h", "H", "h", "I", "i", "I", "i", "I", "i", "I", "i",
+      "I", "i", "IJ", "ij", "J", "j", "K", "k", "k", "L", "l", "L", "l", "L", "l", "L",
+      "l", "L", "l", "N", "n", "N", "n", "N", "n", "'n", "N", "n", "O", "o", "O", "o",
+      "O", "o", "OE", "oe", "R", "r", "R", "r", "R", "r", "S", "s", "S", "s", "S", "s",
+      "S", "s", "T", "t", "T", "t", "T", "t", "U", "u", "U", "u", "U", "u", "U", "u",
+      "U", "u", "U", "u", "W", "w", "Y", "y", "Y", "Z", "z", "Z", "z", "Z", "z", "s"};
   std::string out;
   for (size_t i = 0; i < s.size(); i++) {
     unsigned char c = (unsigned char)s[i], d = i + 1 < s.size() ? (unsigned char)s[i + 1] : 0;
@@ -187,6 +197,14 @@ std::string foldText(const std::string& s) {
     if (c == 0xC3 && d >= 0x80 && d <= 0xBF) {
       out += kLatin[d - 0x80];
       i++;
+    } else if ((c == 0xC4 || c == 0xC5) && d >= 0x80 && d <= 0xBF) {
+      out += kExtended[(c - 0xC4) * 64 + d - 0x80];
+      i++;
+    } else if (c == 0xC8 && d >= 0x98 && d <= 0x9B) {  // U+0218..U+021B, Romanian
+      out += "SsTt"[d - 0x98];
+      i++;
+    } else if ((c == 0xCC && d >= 0x80 && d <= 0xBF) || (c == 0xCD && d >= 0x80 && d <= 0xAF)) {
+      i++;  // U+0300..U+036F: an accent on the letter before it
     } else if (c == 0xC2 && (d == 0xA0 || d == 0xAD)) {  // no-break space, soft hyphen
       if (d == 0xA0) out += ' ';
       i++;

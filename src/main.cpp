@@ -169,11 +169,10 @@ void record(uint32_t recording, int16_t* pcm) {
     esp_task_wdt_reset();
     size_t n = mic.read(raw, 256, 100);
     r.feed(raw, n);
-    uint64_t now = nowMs();
-    if (!r.full() && now < reportAt) continue;
-    reportAt = now + 80;
+    if (!r.full() && nowMs() < reportAt) continue;
+    reportAt = nowMs() + 80;
     std::lock_guard<std::mutex> l(g_mu);
-    if (r.count() > 0) g_app->onMicLevel(recording, r.ms(), r.level(), now);
+    if (r.count() > 0) g_app->onMicLevel(recording, r.ms(), r.level(), nowMs());
     if (g_app->voice().mic() != recording || r.full()) break;
   }
   mic.end();
@@ -215,7 +214,7 @@ void voiceWork() {
       usedAt = nowMs();
       log_i("voice request done; internal RAM %u free", freeRam());
       std::lock_guard<std::mutex> l(g_mu);
-      g_app->onResponse(Channel::Voice, resp, usedAt);
+      g_app->onResponse(Channel::Voice, resp, nowMs());
     } else if (!busy) {
       return;
     } else {
@@ -335,6 +334,7 @@ void pollInputs(uint64_t now) {
   bool swallow = g_touchDown;  // the touch that woke the screen does nothing else
   if (g_touchDown && !g_gestures.down()) g_touchDown = false;
   std::lock_guard<std::mutex> l(g_mu);
+  now = nowMs();  // the other tasks may have moved the App on since the loop began
   if (g.type != GestureType::None && !swallow) {
     log_i("gesture %s at %d,%d", gestureName(g.type), g.x, g.y);
     uint32_t rev = g_app->revision();
@@ -517,7 +517,7 @@ void loop() {
   bool voiceBusy;
   {
     std::lock_guard<std::mutex> l(g_mu);
-    updateVoice(now);
+    updateVoice(nowMs());
     voiceBusy = g_app->voiceBusy();
   }
   g_power.update({voiceBusy ? now : g_lastInputMs, g_wifi.portalActive(), up, g_wifi.connecting()}, now);
@@ -526,6 +526,7 @@ void loop() {
   bool render;
   {
     std::lock_guard<std::mutex> l(g_mu);
+    now = nowMs();  // likewise
     g_app->tick(now);
     render = g_app->revision() != g_renderedRev || now - g_lastRenderMs >= 1000;
     if (render) {

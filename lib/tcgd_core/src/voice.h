@@ -37,7 +37,7 @@ struct VoiceConfig {
   uint32_t reviewIdleMs = 90000;      // an untouched review closes: cancelled, nothing printed
   uint32_t messageIdleMs = 60000;
   uint32_t sentMs = 4000;
-  uint32_t tapGuardMs = 700;          // buttons rest this long after a page appears under the finger
+  uint32_t tapGuardMs = 700;          // buttons rest this long after a page appears, or comes back, under the finger
 };
 
 enum class VoiceState { Closed, Listening, Transcribing, Thinking, Review, Printing, Sent, Report, Message };
@@ -106,6 +106,7 @@ class VoiceFlow {
   int page() const { return page_; }
   int pages() const { return (int)reply_.proposals.size(); }
   const VoicePrinter& printer() const { return reply_.printers[printer_]; }
+  bool reading() const { return reading_; }  // the assistant's whole message covers the page
   bool lastPage() const { return page_ + 1 >= pages(); }
   int toPrint() const;  // proposals with copies
   const std::vector<PrintLine>& lines() const { return lines_; }
@@ -113,10 +114,15 @@ class VoiceFlow {
   bool stopping() const { return stopping_; }
   bool retrying() const { return state_ == VoiceState::Printing && tries_ > 0; }  // this line, not the first time
   const std::string& message() const { return message_; }
-  uint32_t frame(uint64_t nowMs) const { return (uint32_t)((nowMs - stateAt_) / kFrameMs); }
+  uint32_t frame(uint64_t nowMs) const { return nowMs < stateAt_ ? 0 : (uint32_t)((nowMs - stateAt_) / kFrameMs); }
   static constexpr uint32_t kFrameMs = 300;  // the pace of the "working" animation
 
  private:
+  // The callers are different tasks, each with a time read a moment before its
+  // call: one may be older than what another has just told us. Every public
+  // function goes by the latest time seen, so "how long ago" is never negative
+  // (as a uint64_t that would be forever).
+  uint64_t latest(uint64_t nowMs) { return clock_ = nowMs > clock_ ? nowMs : clock_; }
   enum class Op { None, Transcribe, Assist, Print };
   void touch() { revision_++; }
   void log(const std::string& s) {
@@ -138,6 +144,7 @@ class VoiceFlow {
   Rng& rng_;
   Logger log_;
   uint32_t revision_ = 0;
+  uint64_t clock_ = 0;
 
   VoiceState state_ = VoiceState::Closed;
   uint64_t stateAt_ = 0, touchedAt_ = 0;  // entered; last input since
@@ -160,6 +167,7 @@ class VoiceFlow {
   AssistReply reply_;
   int page_ = 0;
   size_t printer_ = 0;
+  bool reading_ = false;
   uint64_t pageAt_ = 0;
 
   std::vector<PrintLine> lines_;

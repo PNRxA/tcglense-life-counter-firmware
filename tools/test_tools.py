@@ -405,6 +405,28 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("queued=1", s.next_line("VOICE_DONE", 5))
         self.assertEqual(len(m.state()["voice"]["jobs"]), 1)
 
+    def test_voice_print_unknown_is_retried(self):
+        m, s, _ = self.voice_in_game()
+        for queued in (True, False):  # whichever it was, one job in the end
+            jobs = len(m.state()["voice"]["jobs"])
+            s.cmd("voice 500")
+            s.cmd("wait VOICE_PROPOSALS 10")
+            m.post("/mock/unknown-print", {"count": 1, "queued": queued})
+            s.cmd("voice-message")
+            s.cmd("voice-button right")  # only leaves the message
+            s.cmd("expect-screen voice-review")
+            s.cmd("voice-button right")
+            self.assertIn("http=503", s.next_line("VOICE_RETRY", 10))
+            self.assertIn("duplicate=" + str(queued).lower(), s.next_line("VOICE_JOB", 15))
+            self.assertIn("queued=1", s.next_line("VOICE_DONE", 5))
+            self.assertEqual(len(m.state()["voice"]["jobs"]), jobs + 1)
+            s.cmd("wait VOICE_CLOSED 10")
+        m.post("/mock/unknown-print", {"count": 99, "queued": False})  # never finds out
+        s.cmd("voice 500")
+        s.cmd("wait VOICE_PROPOSALS 10")
+        s.cmd("voice-button right")
+        self.assertIn("unknown=1", s.next_line("VOICE_DONE", 60))
+
     def test_voice_print_errors(self):
         m, s, _ = self.voice_in_game()
 

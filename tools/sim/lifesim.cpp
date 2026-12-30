@@ -88,6 +88,7 @@ Commands:
   voice-button left|right tap a button of the voice screens (Cancel / Next or Print,
                           Try again / Close), once it accepts taps
   voice-printer           tap the printer's row in the review
+  voice-message           tap the assistant's message there: all of it, and back
   tap X Y | long | back | swipe-left|right|up|down
   knob N                  N detents (negative = the other way), 40 ms apart
   seat I                  tap seat I (0-based) on the game screen (also an offline game)
@@ -373,6 +374,7 @@ class Sim {
       sleepMs(VoiceConfig().tapGuardMs + 50);
       return gesture(GestureType::Tap, 180 + (arg(1) == "left" ? -kVoiceButtonDx : kVoiceButtonDx), kVoiceButtonY);
     }
+    if (c == "voice-message") return gesture(GestureType::Tap, 180, kVoiceSaidBottom - 10);
     if (c == "voice-printer") return gesture(GestureType::Tap, 180, kVoicePrinterRow.y);
     if (c == "tap") return gesture(GestureType::Tap, (int)num(1), (int)num(2));
     if (c == "long") return gesture(GestureType::LongPress, 180, 180);

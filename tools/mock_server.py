@@ -38,6 +38,8 @@ trouble on the wire:
     POST /mock/lose-response     {"count": 1}  next N life writes are APPLIED, then the
                                  connection is closed without an answer (a lost response)
     POST /mock/lose-print        {"count": 1}  the same for voice prints
+    POST /mock/unknown-print     {"count": 1, "queued": true}  the next prints answer 503
+                                 print_unknown, having queued the job or not
     POST /mock/voice             any of {"enabled": true, "text": "...", "message": "...",
                                  "delay": 2 (seconds the assistant thinks),
                                  "printers": [{"id", "name", "online"}],
@@ -108,6 +110,7 @@ class State:
         self.requests = []
         self.voice = dict(VOICE, enabled=args.voice)
         self.lose_prints = 0
+        self.unknown_prints = [0, True]  # how many, whether they queue the job
         self.clips = []  # {bytes, peak, device_id} of every accepted recording
         self.asked = []  # every request to the assistant
         self.proposals = {}  # id -> {device_id, title, job}
@@ -485,9 +488,16 @@ def make_server(args):
                     return self.send(200, {"duplicate": True, "job_id": p["job"]})
                 if not any(x["id"] == printer for x in st.voice["printers"]):
                     return self.err(404, "not found")
+                unknown = st.unknown_prints[0] > 0
+                if unknown:
+                    st.unknown_prints[0] -= 1
+                    if not st.unknown_prints[1]:
+                        return self.err(503, "it may or may not print", "print_unknown")
                 p["job"] = 41 + len(st.jobs)
                 st.jobs.append({"id": p["job"], "proposal": pid, "title": p["title"],
                                 "printer_id": printer, "copies": copies})
+                if unknown:
+                    return self.err(503, "it may or may not print", "print_unknown")
                 if st.lose_prints > 0:
                     st.lose_prints -= 1
                     self.close_connection = True
@@ -517,6 +527,9 @@ def make_server(args):
                     return self.send(200, {"ok": True})
                 if path == "/mock/lose-print":
                     st.lose_prints = int(b.get("count", 1))
+                    return self.send(200, {"ok": True})
+                if path == "/mock/unknown-print":
+                    st.unknown_prints = [int(b.get("count", 1)), bool(b.get("queued", True))]
                     return self.send(200, {"ok": True})
                 if path == "/mock/voice":
                     st.voice.update(b)

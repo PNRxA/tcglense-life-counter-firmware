@@ -511,6 +511,12 @@ void voiceWorking(const App& app, uint64_t nowMs, Canvas& c) {
 void voiceReview(const App& app, uint64_t nowMs, Canvas& c) {
   const VoiceFlow& v = app.voice();
   const VoiceProposal& p = v.reply().proposals[v.page()];
+  if (v.reading()) {
+    text(c, 44, "The assistant says", 1, color::kAccent);
+    paragraph(c, v.reply().message, 56, 306, color::kText);
+    voiceHint(app, nowMs, c, "Tap: back");
+    return;
+  }
   text(c, 44, v.pages() > 1 ? "Print " + std::to_string(v.page() + 1) + "/" + std::to_string(v.pages()) + "?"
                             : std::string("Print this?"),
        2, color::kAccent);
@@ -546,10 +552,23 @@ void voiceReview(const App& app, uint64_t nowMs, Canvas& c) {
   c.drawText(x, 182, n, 6, col, Align::Left);
   c.drawText(x + wn + 14, 190, unit, 2, col, Align::Left);
 
-  // What the assistant has to say about it.
-  std::vector<std::string> said = wrapText(v.reply().message, lineChars(213, 11, 2, 1), 2);
-  for (size_t i = 0; i < said.size(); i++)
-    c.drawText(kCx, (said.size() == 1 ? 218 : 213) + (int)i * 11, said[i], 1, color::kDim);
+  // What the assistant has to say about it. It may matter ("I couldn't find
+  // ..."), so one that doesn't fit is brighter and says how to read the rest.
+  static const std::string kMore = " Tap: read all";
+  bool cut = false;
+  std::vector<int> width = lineChars(213, 11, 2, 1);
+  std::vector<std::string> said = wrapText(v.reply().message, width, 2, &cut);
+  if (cut) {
+    width[1] -= (int)kMore.size();
+    said = wrapText(v.reply().message, width, 2);
+  }
+  for (size_t i = 0; i < said.size(); i++) {
+    int y = (said.size() == 1 ? 218 : 213) + (int)i * 11;
+    bool more = cut && i + 1 == said.size();
+    int w = textWidth(said[i].size() + (more ? kMore.size() : 0), 1), left = kCx - w / 2;
+    c.drawText(left, y, said[i], 1, cut ? color::kText : color::kDim, Align::Left);
+    if (more) c.drawText(left + w, y, kMore.substr(1), 1, color::kAccent, Align::Right);
+  }
 
   const VoicePrinter& pr = v.printer();
   bool several = v.reply().printers.size() > 1;

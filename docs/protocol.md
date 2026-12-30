@@ -67,13 +67,15 @@ For voice prints:
 - **What a failed print means.** The contract says a failure queued nothing. The
   counter believes that only of an answer with the API's own error body: a lost
   answer, or a bare `5xx` that may come from a proxy in front of a server that did
-  queue it, ends as *it may have printed*. After such an attempt even a later refusal
-  (`proposal_expired`, say) doesn't settle it, only a `200` does.
+  queue it, ends as *it may have printed*. So does a `503` with the code
+  `print_unknown`, the server's way of saying that it doesn't know either: it is
+  treated exactly like a lost answer. After any of these **only a `200` settles the
+  outcome**; a later refusal (`proposal_expired`, say) doesn't.
 - **Copies 0** means the proposal isn't sent at all.
 - An `assist` answer with proposals but without a printer, or with an id that
   isn't 1–64 unreserved characters, is refused as a whole.
 - **Cancelling** drops the connection. The server may finish the work, but its
   answer is never shown.
-- Text is UTF-8 and the font is ASCII: dashes, quotes and accented Latin letters
-  become their plain look-alikes, anything else `?`. The request to the assistant
+- Text is UTF-8 and the font is ASCII: dashes, quotes and Latin letters with
+  accents (up to U+017F, and Romanian ș and ț) become their plain look-alikes, anything else `?`. The request to the assistant
   carries the original text.

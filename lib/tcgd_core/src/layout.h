@@ -135,6 +135,10 @@ inline int voiceButtonAt(int x, int y) {
   if (dx > kVoiceButtonDx + kVoiceButtonW / 2 + 6 || dx < 3) return -1;
   return x < kScreenW / 2 ? 0 : 1;
 }
+// The assistant's message in the review: a tap on it, or on the copies above
+// it (it is only two lines high), opens the whole of it.
+constexpr int kVoiceSaidTop = 160, kVoiceSaidBottom = 228;
+inline bool voiceSaidAt(int x, int y) { return x >= 0 && x < kScreenW && y >= kVoiceSaidTop && y <= kVoiceSaidBottom; }
 // The printer's row in the review.
 constexpr TapRow kVoicePrinterRow = {246, 250, 28};
 inline bool voicePrinterRowAt(int x, int y) {

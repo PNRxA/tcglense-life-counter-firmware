@@ -11,6 +11,12 @@ namespace {
 
 const char* const kNoAnswer = "No answer from the server. Nothing was printed.";
 
+// The API writes some of its errors in lower case ("not found").
+std::string sentence(std::string s) {
+  if (!s.empty() && s[0] >= 'a' && s[0] <= 'z') s[0] = (char)(s[0] - 'a' + 'A');
+  return s;
+}
+
 const char* outcomeName(PrintOutcome o) {
   switch (o) {
     case PrintOutcome::Waiting: return "waiting";
@@ -45,6 +51,7 @@ void VoiceFlow::reset() {
   reply_ = AssistReply();
   page_ = 0;
   printer_ = 0;
+  reading_ = false;
   lines_.clear();
   line_ = 0;
   stopping_ = false;
@@ -59,6 +66,7 @@ void VoiceFlow::listen(uint64_t nowMs) {
 }
 
 void VoiceFlow::open(long long gameId, uint64_t nowMs) {
+  nowMs = latest(nowMs);
   gameId_ = gameId;
   listen(nowMs);
 }
@@ -80,12 +88,14 @@ void VoiceFlow::say(const std::string& m, uint64_t nowMs) {
 }
 
 void VoiceFlow::wifiLost(uint64_t nowMs) {
+  nowMs = latest(nowMs);
   if (state_ == VoiceState::Listening || state_ == VoiceState::Transcribing || state_ == VoiceState::Thinking)
     say("Wi-Fi was lost. Nothing was printed.", nowMs);
   // A review can wait for it, and prints are retried for a while.
 }
 
 void VoiceFlow::tick(uint64_t nowMs) {
+  nowMs = latest(nowMs);
   uint64_t in = nowMs - stateAt_, idle = nowMs - touchedAt_;
   switch (state_) {
     case VoiceState::Closed:
@@ -127,6 +137,7 @@ void VoiceFlow::tick(uint64_t nowMs) {
 // ---- microphone -------------------------------------------------------------------------
 
 void VoiceFlow::onMicLevel(uint32_t recording, uint32_t ms, int level, uint64_t nowMs) {
+  nowMs = latest(nowMs);
   if (recording == 0 || recording != mic()) return;
   micAt_ = nowMs;
   micMs_ = ms;
@@ -142,6 +153,7 @@ void VoiceFlow::stopListening(const char* why, uint64_t nowMs) {
 }
 
 void VoiceFlow::onMicClip(uint32_t recording, const int16_t* pcm, size_t samples, bool silent, uint64_t nowMs) {
+  nowMs = latest(nowMs);
   if (recording != session_ || (state_ != VoiceState::Listening && state_ != VoiceState::Transcribing)) return;
   if (state_ == VoiceState::Listening) stopListening("full", nowMs);
   uint32_t ms = (uint32_t)(samples / 16);
@@ -154,6 +166,7 @@ void VoiceFlow::onMicClip(uint32_t recording, const int16_t* pcm, size_t samples
 }
 
 void VoiceFlow::onMicFailed(uint32_t recording, const std::string& why, uint64_t nowMs) {
+  nowMs = latest(nowMs);
   if (recording != session_ || (state_ != VoiceState::Listening && state_ != VoiceState::Transcribing)) return;
   log("VOICE_MIC_FAILED why=\"" + why + "\"");
   say("Can't listen: " + why + ". Nothing was printed.", nowMs);
@@ -162,6 +175,7 @@ void VoiceFlow::onMicFailed(uint32_t recording, const std::string& why, uint64_t
 // ---- requests --------------------------------------------------------------------------------
 
 bool VoiceFlow::nextRequest(uint64_t nowMs, HttpRequest& req, uint32_t& timeoutMs) {
+  nowMs = latest(nowMs);
   if (out_ != Op::None || want_ == Op::None) return false;
   if (want_ == Op::Print && (nowMs < retryAt_ || stopping_)) return false;
   req.method = "POST";
@@ -194,7 +208,7 @@ bool VoiceFlow::nextRequest(uint64_t nowMs, HttpRequest& req, uint32_t& timeoutM
 
 std::string VoiceFlow::errorText(const HttpResponse& r) const {
   if (r.status <= 0) return kNoAnswer;
-  std::string m = parseError(r.body.data(), r.body.size()).message;
+  std::string m = sentence(parseError(r.body.data(), r.body.size()).message);
   if (m.empty()) m = "The server couldn't do it (error " + std::to_string(r.status) + ").";
   if (r.status == 429 && r.retryAfterSec > 0) {
     uint32_t s = r.retryAfterSec;
@@ -204,6 +218,7 @@ std::string VoiceFlow::errorText(const HttpResponse& r) const {
 }
 
 void VoiceFlow::onResponse(const HttpResponse& r, uint64_t nowMs) {
+  nowMs = latest(nowMs);
   Op op = out_;
   bool late = outSession_ != session_;
   out_ = Op::None;
@@ -238,6 +253,7 @@ void VoiceFlow::onResponse(const HttpResponse& r, uint64_t nowMs) {
     return say("The server's answer made no sense. Nothing was printed.", nowMs);
   }
   log("VOICE_PROPOSALS n=" + std::to_string(a.proposals.size()) + " printers=" + std::to_string(a.printers.size()));
+  a.message = sentence(a.message);
   if (a.proposals.empty()) return say(a.message, nowMs);
   reply_ = a;
   page_ = 0;
@@ -316,7 +332,9 @@ void VoiceFlow::onPrintResponse(const HttpResponse& r, uint64_t nowMs) {
   ApiError ae = parseError(r.body.data(), r.body.size());
   bool ours = !ae.message.empty() || !ae.code.empty();  // the API itself said so, not a proxy in between
   // Anything but the API's own refusal leaves open whether it was queued.
-  bool refused = (r.status >= 300 && r.status <= 499 && r.status != 408) || (r.status >= 500 && ours);
+  // print_unknown is the API saying that it doesn't know either.
+  bool refused = ae.code != "print_unknown" &&
+                 ((r.status >= 300 && r.status <= 499 && r.status != 408) || (r.status >= 500 && ours));
   if (!refused) lost_ = true;
   bool again = !refused || r.status >= 500 || r.status == 429;
   if (!again) {
@@ -347,8 +365,9 @@ void VoiceFlow::turnPage(int by, uint64_t nowMs) {
 }
 
 void VoiceFlow::onKnob(int steps, uint64_t nowMs) {
+  nowMs = latest(nowMs);
   touchedAt_ = nowMs;
-  if (state_ != VoiceState::Review) return;
+  if (state_ != VoiceState::Review || reading_) return;
   int& c = reply_.proposals[page_].copies;
   int v = std::max(0, std::min(kMaxVoiceCopies, c + steps));
   if (v == c) return;
@@ -357,11 +376,13 @@ void VoiceFlow::onKnob(int steps, uint64_t nowMs) {
 }
 
 bool VoiceFlow::printOrRetryAt(int x, int y) const {
+  if (reading_) return false;
   int b = voiceButtonAt(x, y);
   return (state_ == VoiceState::Review && lastPage() && b == 1) || (state_ == VoiceState::Message && b == 0);
 }
 
 void VoiceFlow::onGesture(const Gesture& g, uint64_t nowMs) {
+  nowMs = latest(nowMs);
   touchedAt_ = nowMs;
   bool tap = g.type == GestureType::Tap;
   switch (state_) {
@@ -376,6 +397,12 @@ void VoiceFlow::onGesture(const Gesture& g, uint64_t nowMs) {
       if (isBack(g)) close("cancelled");
       return;
     case VoiceState::Review: {
+      if (reading_) {
+        // Whatever it was, it only leads back.
+        reading_ = false;
+        pageAt_ = nowMs;
+        return touch();
+      }
       if (g.type == GestureType::SwipeRight && page_ > 0) return turnPage(-1, nowMs);
       if (g.type == GestureType::SwipeLeft && !lastPage()) return turnPage(1, nowMs);
       if (isBack(g)) return close("cancelled");
@@ -384,10 +411,14 @@ void VoiceFlow::onGesture(const Gesture& g, uint64_t nowMs) {
         printer_ = (printer_ + 1) % reply_.printers.size();
         return touch();
       }
-      int b = voiceButtonAt(g.x, g.y);
+      if (voiceSaidAt(g.x, g.y) && !reply_.message.empty()) {
+        reading_ = true;
+        return touch();
+      }
+      // A second tap meant for the page before mustn't print this one, or lose it.
+      int b = nowMs - pageAt_ < cfg_.tapGuardMs ? -1 : voiceButtonAt(g.x, g.y);
       if (b == 0) return close("cancelled");
-      // A second tap meant for the page before mustn't print this one.
-      if (b != 1 || nowMs - pageAt_ < cfg_.tapGuardMs) return;
+      if (b != 1) return;
       if (!lastPage()) return turnPage(1, nowMs);
       return startPrinting(nowMs);
     }

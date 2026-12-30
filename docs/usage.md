@@ -146,6 +146,9 @@ switching it on there, go back to the list once.
    prints when it is back, if that is within 10 minutes. *Next* goes on, a swipe back;
    **nothing is sent before you tap *Print*** on the last page. Leave it alone
    for 90 seconds and it closes without printing.
+   Below the copies is what the assistant has to say, for example what it couldn't
+   find. If it ends in *Tap: read all*, a tap there shows all of it; any tap, long press or
+   swipe leads back.
    If there is nothing to print the assistant says why, with *Try again* and *Close*.
 4. **Sent to …** and back to the game. If not everything went through, the counter
    lists each print: *Queued*, *Not printed* with the reason, *Not sent*, or

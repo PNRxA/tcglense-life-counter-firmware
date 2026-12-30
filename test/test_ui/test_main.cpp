@@ -1431,6 +1431,34 @@ void test_battery_beside_the_mic() {
   }
 }
 
+static int countRect(const VoiceUi& v, int x0, int y0, int x1, int y1, uint16_t color) {
+  std::vector<uint16_t> buf = rendered(v.app, v.now);
+  int n = 0;
+  for (int y = y0; y <= y1; y++)
+    for (int x = x0; x <= x1; x++) n += buf[(size_t)y * 360 + x] == color;
+  return n;
+}
+
+// The longest message (300) is all there on its own page, down to the last word.
+void test_whole_message_is_shown() {
+  std::string text;
+  while (text.size() < 290) text += "wonderful ";
+  std::string dot = text.substr(0, 289), end = dot + " wwwwwwwwww";
+  TEST_ASSERT_EQUAL(300, (int)end.size());
+  std::vector<uint16_t> shown[2];
+  for (int i = 0; i < 2; i++) {
+    VoiceUi v(4);
+    v.toReview(i ? end : dot + " wwwwwwwwwi", printerJson(3, "Kitchen", true), proposalJson("a", "Human", ""));
+    v.tap(v.app, 180, kVoiceSaidBottom);
+    shown[i] = rendered(v.app, v.now);
+  }
+  TEST_ASSERT_TRUE(shown[0] != shown[1]);  // so the last letter is on screen
+  // One that fits has no cue.
+  VoiceUi v(4);
+  v.toReview("Two Humans.", printerJson(3, "Kitchen", true), proposalJson("a", "Human", ""));
+  TEST_ASSERT_EQUAL(0, countRect(v, 40, 205, 320, 229, color::kAccent));
+}
+
 void test_voice_screens_fit() {
   const std::string w80(80, 'W'), words = "Jace, Vryn\xe2\x80\x99s Prodigy // Jace, Telepath Unbound of the Very Long Name in";
   const std::string longText = "I looked for that and found nothing that fits, so please say the whole name of the card or the "
@@ -1463,6 +1491,12 @@ void test_voice_screens_fit() {
                           proposalJson("d", title, detail) + "," + proposalJson("e", title, detail);
         v.toReview(longText.substr(0, 260), printers, p);
         checkVoiceScreen(v.app, v.now, "review of " + title);
+        TEST_ASSERT_TRUE(countRect(v, 40, 219, 320, 229, color::kAccent) > 40);  // "Tap: read all"
+        v.tap(v.app, 180, kVoiceSaidBottom);
+        TEST_ASSERT_TRUE(v.app.voice().reading());
+        checkVoiceScreen(v.app, v.now, "whole message");
+        v.now += 1000;
+        v.tap(v.app, 180, 180);
         for (int i = 0; i < (several ? 5 : 1); i++) v.button(1);
         TEST_ASSERT_TRUE(v.app.screen() == Screen::VoicePrinting);
         checkVoiceScreen(v.app, v.now, "printing");
@@ -1493,6 +1527,15 @@ void test_voice_buttons() {
 void test_fold_and_wrap() {
   TEST_ASSERT_EQUAL_STRING("Lim-Dul's \"AEther\"...", foldText("Lim-D\xc3\xbbl\xe2\x80\x99s \xe2\x80\x9c\xc3\x86ther\xe2\x80\x9d\xe2\x80\xa6").c_str());
   TEST_ASSERT_EQUAL_STRING("1 - 2", foldText("1 \xe2\x80\x94 2").c_str());
+  // Latin Extended-A from end to end, Romanian, and accents of their own.
+  TEST_ASSERT_EQUAL_STRING("AaCcDdEeGgHhIiIJijJjKkkLlLlNn'nNnOoOEoeRrSsSsTtUuWwYyYZzs",
+      foldText("\u0100\u0105\u010c\u0107\u010e\u0111\u0118\u011b\u011e\u0121\u0124\u0127\u0130\u0131\u0132\u0133\u0134"
+               "\u0135\u0136\u0137\u0138\u0139\u013a\u0141\u0142\u0143\u0148\u0149\u014a\u014b\u0150\u0151\u0152\u0153\u0158"
+               "\u0155\u0160\u015b\u015e\u015f\u0162\u0165\u016e\u0173\u0174\u0175\u0176\u0177\u0178\u0179\u017e\u017f").c_str());
+  TEST_ASSERT_EQUAL_STRING("SsTt", foldText("\u0218\u0219\u021a\u021b").c_str());
+  TEST_ASSERT_EQUAL_STRING("eon", foldText("e\u0301o\u0300\u036fn\u033f\u0340").c_str());
+  TEST_ASSERT_EQUAL_STRING("\u0370", foldText("\u0370").c_str());  // the first one after them stays
+  TEST_ASSERT_EQUAL_STRING("a\xc4", foldText("a\xc4").c_str());
   TEST_ASSERT_EQUAL_STRING("a\xc3", foldText("a\xc3").c_str());  // cut off in the middle: left alone
   bool cut = true;
   std::vector<std::string> l = wrapText("print two human tokens", {10}, 5, &cut);
@@ -1514,6 +1557,7 @@ int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_mic_is_clear_in_every_game);
   RUN_TEST(test_battery_beside_the_mic);
+  RUN_TEST(test_whole_message_is_shown);
   RUN_TEST(test_voice_screens_fit);
   RUN_TEST(test_voice_buttons);
   RUN_TEST(test_fold_and_wrap);
