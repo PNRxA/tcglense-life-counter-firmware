@@ -57,8 +57,17 @@
 #define PIN_BATTERY_ADC 6
 #define BATTERY_DIVIDER 2.0f   // rail / pin voltage: adjust if a multimeter disagrees
 
+// Microphone: MSM261D4030H1CPM, PDM, for voice prints. The ESP32-S3 gives the
+// clock on GPIO5 and reads the data on GPIO4 (EH, ML's schematic, and VR, whose
+// firmware reads speech from it on this board). Its L/R pin is tied
+// to GND = the left slot (ML schematic; VR reads left too). It has no power switch:
+// without a clock it sleeps, and the clock only runs while listening.
+#define PIN_MIC_CLK 5
+#define PIN_MIC_DATA 4
+#define MIC_SLOT_LEFT 1
+
 // Present on the board, deliberately unused by this firmware: I2S DAC 3/45/42,
-// amp enable 46, PDM mic 4/5, microSD.
+// amp enable 46, microSD.
 #define PIN_AMP_ENABLE 46      // driven LOW at boot: speaker amp off
 
 #elif defined(BOARD_WS_KNOB_18)
@@ -102,7 +111,15 @@
 // x3), and a wrong level is worse than none: -1 = no indicator.
 #define PIN_BATTERY_ADC -1
 
-#define PIN_AMP_ENABLE -1      // audio belongs to the second MCU (ESP32-U4WDH) on this board
+#define PIN_AMP_ENABLE -1      // the speaker belongs to the second MCU (ESP32-U4WDH) on this board
+
+// Two sources put a PDM microphone on this ESP32-S3 at CLK 45 / DATA 46 (hardware
+// explorer: reads samples; VR has the pins but leaves it switched off). Nobody has
+// confirmed usable speech and both are strapping pins, so it stays unused: -1 =
+// no microphone, no voice prints.
+#define PIN_MIC_CLK -1
+#define PIN_MIC_DATA -1
+#define MIC_SLOT_LEFT 1
 
 #else
 #error "Pick a board: build with -DBOARD_JC3636K718C or -DBOARD_WS_KNOB_18 (see platformio.ini)"

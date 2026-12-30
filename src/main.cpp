@@ -3,22 +3,28 @@
 // Everything that decides anything (pairing, the game list, buffering and
 // sending life changes, the long poll, the screens, the seat layout, knob and
 // touch decoding) lives in lib/tcgd_core as pure, host-tested C++. This file
-// wires it to Wi-Fi, two HTTPS connections, NVS, the panel, the touch
+// wires it to Wi-Fi, two or three HTTPS connections, NVS, the panel, the touch
 // controller and the knob.
 //
 // Tasks:
 //   loop()     (core 1)  Wi-Fi portal, touch + knob -> App, App::tick, render + push
 //   net-main   (core 0)  App's Main channel: pairing, list, start, reads, life writes
 //   net-poll   (core 0)  App's Poll channel: the 25 s long poll, its own connection
+//   voice      (core 0)  only while a voice print is open: records from the microphone,
+//                        then App's Voice channel on a connection of its own (the
+//                        assistant takes up to 45 s). Its 12 KB stack, ~45 KB of TLS
+//                        and the 320 KB recording (PSRAM) are gone afterwards.
 // Every App call happens under g_mu.
 #include <Arduino.h>
 #include <WiFi.h>
+#include <esp_heap_caps.h>
 #include <esp_random.h>
 #include <esp_system.h>
 #include <esp_task_wdt.h>
 #include <esp_timer.h>
 #include <mbedtls/aes.h>
 
+#include <atomic>
 #include <mutex>
 
 #include "app.h"
@@ -34,11 +40,13 @@
 #include "input.h"
 #include "knob.h"
 #include "leds.h"
+#include "mic.h"
 #include "power.h"
 #include "screens.h"
 #include "storage.h"
 #include "touch.h"
 #include "url.h"
+#include "voice_audio.h"
 #include "wifi_setup.h"
 
 using namespace tcgd;
@@ -98,6 +106,17 @@ struct NetTaskArgs {
   const char* name;
 };
 
+// The rule: a request only ever goes to the server it was made for. It
+// carries that server, so a switch from the setup portal at any point
+// can't pair a request or token with the other server's connection; the
+// App drops the answer to a request from before the switch.
+void useServer(HttpsTransport& transport, std::string& current, const std::string& server) {
+  if (server == current) return;
+  current = server;
+  BaseUrl b = normalizeBaseUrl(server);
+  transport.configure(b.ok ? b.url : std::string(), b.https);
+}
+
 void netTask(void* p) {
   NetTaskArgs* a = (NetTaskArgs*)p;
   HttpsTransport transport(a->name);
@@ -112,15 +131,7 @@ void netTask(void* p) {
       std::lock_guard<std::mutex> l(g_mu);
       have = g_app->nextRequest(a->channel, nowMs(), req, timeoutMs);
     }
-    // The rule: a request only ever goes to the server it was made for. It
-    // carries that server, so a switch from the setup portal at any point here
-    // can't pair a request or token with the other server's connection; the
-    // App drops the answer to a request from before the switch.
-    if (req.server != server) {
-      server = req.server;
-      BaseUrl b = normalizeBaseUrl(server);
-      transport.configure(b.ok ? b.url : std::string(), b.https);
-    }
+    useServer(transport, server, req.server);
     if (!have) {
       delay(20);
       continue;
@@ -130,6 +141,119 @@ void netTask(void* p) {
       std::lock_guard<std::mutex> l(g_mu);
       g_app->onResponse(a->channel, resp, nowMs());
     }
+  }
+}
+
+// ---- voice prints -------------------------------------------------------------------
+
+// Constant, so that a build without voice prints leaves all of it out.
+constexpr bool kCanRecord = TCGD_VOICE && PIN_MIC_CLK >= 0 && PIN_MIC_DATA >= 0;
+std::atomic<bool> g_voiceRunning{false};  // the voice task exists
+std::atomic<bool> g_voiceAbort{false};    // the voice request that is out was cancelled
+
+// Records into `pcm` until the App has heard enough, and hands it over.
+void record(uint32_t recording, int16_t* pcm) {
+  Mic mic;
+  std::string why;
+  if (!mic.begin(why)) {
+    log_e("%s", why.c_str());
+    std::lock_guard<std::mutex> l(g_mu);
+    g_app->onMicFailed(recording, why, nowMs());
+    return;
+  }
+  VoiceRecorder r;
+  r.begin(pcm, kVoiceMaxSamples);
+  int16_t raw[256];  // 16 ms
+  uint64_t reportAt = 0;
+  for (;;) {
+    esp_task_wdt_reset();
+    size_t n = mic.read(raw, 256, 100);
+    r.feed(raw, n);
+    uint64_t now = nowMs();
+    if (!r.full() && now < reportAt) continue;
+    reportAt = now + 80;
+    std::lock_guard<std::mutex> l(g_mu);
+    if (r.count() > 0) g_app->onMicLevel(recording, r.ms(), r.level(), now);
+    if (g_app->voice().mic() != recording || r.full()) break;
+  }
+  mic.end();
+  bool silent = r.silent();
+  log_i("recorded %u ms, loudness %d", (unsigned)r.ms(), r.loudness());
+  r.finish();
+  std::lock_guard<std::mutex> l(g_mu);
+  g_app->onMicClip(recording, pcm, r.count(), silent, nowMs());
+}
+
+void voiceWork() {
+  auto freeRam = [] { return (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); };
+  std::unique_ptr<int16_t, void (*)(void*)> pcm(
+      (int16_t*)heap_caps_malloc(kVoiceMaxSamples * sizeof(int16_t), MALLOC_CAP_SPIRAM), heap_caps_free);
+  HttpsTransport transport("voice", &g_voiceAbort);
+  std::string server;
+  uint64_t usedAt = 0;  // the connection, 0 = closed
+  for (;;) {
+    esp_task_wdt_reset();
+    HttpRequest req;
+    uint32_t timeoutMs = 0, recording;
+    bool have, busy;
+    {
+      std::lock_guard<std::mutex> l(g_mu);
+      recording = g_app->voice().mic();
+      if (recording != 0 && !pcm) {
+        g_app->onMicFailed(recording, "not enough memory", nowMs());
+        recording = 0;
+      }
+      have = recording == 0 && g_app->nextRequest(Channel::Voice, nowMs(), req, timeoutMs);
+      if (have) g_voiceAbort = false;  // whatever it said was about the one before
+      busy = g_app->voiceBusy();
+    }
+    if (recording != 0) {
+      record(recording, pcm.get());
+    } else if (have) {
+      useServer(transport, server, req.server);
+      HttpResponse resp = transport.send(req, timeoutMs);
+      usedAt = nowMs();
+      log_i("voice request done; internal RAM %u free", freeRam());
+      std::lock_guard<std::mutex> l(g_mu);
+      g_app->onResponse(Channel::Voice, resp, usedAt);
+    } else if (!busy) {
+      return;
+    } else {
+      // Not kept through a long look at the review: the server might have closed
+      // it by then, and it holds internal RAM.
+      if (usedAt != 0 && nowMs() - usedAt > VOICE_IDLE_CLOSE_MS) {
+        transport.disconnect();
+        usedAt = 0;
+      }
+      delay(20);
+    }
+  }
+}
+
+void voiceTask(void*) {
+  esp_task_wdt_add(nullptr);
+  voiceWork();  // everything it holds is freed when it returns
+  esp_task_wdt_delete(nullptr);
+  g_voiceRunning = false;
+  vTaskDelete(nullptr);
+}
+
+// Every loop, with g_mu held.
+void updateVoice(uint64_t now) {
+  if (!kCanRecord) return;
+  g_voiceAbort = g_app->voice().abortRequest();
+  uint32_t recording = g_app->voice().mic();
+  if (recording == 0 || g_voiceRunning) return;
+  unsigned freeRam = (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  log_i("voice print: internal RAM %u free, largest block %u", freeRam,
+        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  g_voiceRunning = true;
+  // Above the other network tasks: a TLS handshake there mustn't cost samples.
+  if (freeRam < VOICE_MIN_FREE_INTERNAL ||
+      xTaskCreatePinnedToCore(voiceTask, "voice", 12288, nullptr, 2, nullptr, 0) != pdPASS) {
+    g_voiceRunning = false;
+    log_e("voice print: not enough internal RAM");
+    g_app->onMicFailed(recording, "not enough memory", now);
   }
 }
 
@@ -183,7 +307,7 @@ void updateBacklight(uint64_t idleMs) {
   int percent;
   {
     std::lock_guard<std::mutex> l(g_mu);
-    g_screenPower = screenPower(idleMs, g_app->dimAfter(), g_app->screenOff(), g_app->editing());
+    g_screenPower = screenPower(idleMs, g_app->dimAfter(), g_app->screenOff(), g_app->keepAwake());
     percent = g_app->screenBrightness();
   }
   int level = backlightLevel(g_screenPower, percent, BACKLIGHT_MAX, BACKLIGHT_DIM);
@@ -313,6 +437,7 @@ void setup() {
   cfg.model = BOARD_MODEL;
   cfg.firmware = TCGD_FIRMWARE_VERSION;
   cfg.ledRing = g_leds.enabled();
+  cfg.mic = kCanRecord && Mic::present();
   g_app = new App(cfg, g_storage, g_rng, appLog);
   g_app->begin(s, nowMs());
   g_app->setPortalInfo(g_apSsid, g_apPassword, "192.168.4.1");
@@ -388,7 +513,14 @@ void loop() {
 
   pollInputs(now);
   pollBattery(now);
-  g_power.update({g_lastInputMs, g_wifi.portalActive(), up, g_wifi.connecting()}, now);
+  // A voice print keeps the clock up and the modem awake, touched or not.
+  bool voiceBusy;
+  {
+    std::lock_guard<std::mutex> l(g_mu);
+    updateVoice(now);
+    voiceBusy = g_app->voiceBusy();
+  }
+  g_power.update({voiceBusy ? now : g_lastInputMs, g_wifi.portalActive(), up, g_wifi.connecting()}, now);
 
   // Render when anything visible changed (and at least once a second).
   bool render;

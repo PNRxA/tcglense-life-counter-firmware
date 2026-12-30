@@ -619,8 +619,39 @@ void test_screen_power() {
   TEST_ASSERT_TRUE(screenPower(year, 0, 0, false) == kOn);
 }
 
+void test_haptic_voice() {
+  HapticLogic h;
+  EXPECT_EFFECT(None, h.update(true, kOn, Screen::Game, 0));
+  EXPECT_EFFECT(Tap, h.update(true, kOn, Screen::VoiceListening, 1000));  // starts
+  EXPECT_EFFECT(None, h.update(true, kOn, Screen::VoiceListening, 2000));
+  EXPECT_EFFECT(Tap, h.update(true, kOn, Screen::VoiceWorking, 11000));  // stops by itself
+  EXPECT_EFFECT(None, h.update(true, kOn, Screen::VoiceReview, 12000));
+  EXPECT_EFFECT(GameOver, h.update(true, kOn, Screen::Finished, 13000));  // the game under it
+}
+
+void test_ring_voice() {
+  Ring r;
+  LedColor accent = ledColor(color::kAccent, ringLevel(100, kOn)), ok = ledColor(color::kOk, ringLevel(100, kOn));
+  r.in.voice = RingInput::Voice::Listening;
+  r.at(0);
+  TEST_ASSERT_TRUE(r.all(accent));
+  r.in.voice = RingInput::Voice::Open;
+  for (uint64_t t = 10; t < 3000; t += 10) {  // steady
+    r.at(t);
+    for (int i = 0; i < 13; i++) TEST_ASSERT_TRUE(r.px[i] == (i % 4 == 0 ? accent : kOff));
+  }
+  r.in.voice = RingInput::Voice::Sent;
+  r.at(3000);
+  TEST_ASSERT_TRUE(r.all(ok));
+  r.in.voice = RingInput::Voice::None;
+  r.at(3010);
+  TEST_ASSERT_TRUE(r.all(r.seat()));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
+  RUN_TEST(test_haptic_voice);
+  RUN_TEST(test_ring_voice);
   RUN_TEST(test_haptic_effects);
   RUN_TEST(test_haptic_spin_is_coalesced);
   RUN_TEST(test_haptic_detent_in_gap_is_late_not_lost);

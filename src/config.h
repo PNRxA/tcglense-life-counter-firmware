@@ -21,7 +21,7 @@
 #define WIFI_PORTAL_TX_POWER 34  // setup hotspot, in 0.25 dBm (34 = 8.5 dBm): the phone is next to it, and a battery sags less
 #endif
 #ifndef WATCHDOG_TIMEOUT_S
-#define WATCHDOG_TIMEOUT_S 90  // network tasks: > 25 s long poll + 40 s read timeout + slack
+#define WATCHDOG_TIMEOUT_S 150  // network tasks: > DNS + 10 s connect + 30 s TLS + the longest answer (60 s, voice) + slack
 #endif
 #ifndef BACKLIGHT_MAX
 #define BACKLIGHT_MAX 1023  // screen brightness 100 % (10-bit PWM)
@@ -64,6 +64,20 @@
 #endif
 #ifndef TCGD_PANEL_SLEEP
 #define TCGD_PANEL_SLEEP 1  // -DTCGD_PANEL_SLEEP=0: the panel stays on behind a dark backlight
+#endif
+#ifndef TCGD_VOICE
+#define TCGD_VOICE 1  // -DTCGD_VOICE=0: no voice prints, the microphone is never used
+#endif
+#ifndef VOICE_MIN_FREE_INTERNAL
+// Internal RAM that must be free before a voice print opens its own task (12 KB) and
+// TLS connection (~45 KB): short of that, say so instead of starving the others.
+#define VOICE_MIN_FREE_INTERNAL (72 * 1024)
+#endif
+#ifndef VOICE_UPLOAD_MS
+#define VOICE_UPLOAD_MS 30000  // sending the recording (at most 320 KB) may take this long
+#endif
+#ifndef VOICE_IDLE_CLOSE_MS
+#define VOICE_IDLE_CLOSE_MS 10000  // the voice connection is closed after this long unused (e.g. in the review)
 #endif
 #define HTTP_CONNECT_TIMEOUT_MS 10000
 #define KNOB_SAMPLE_US 500  // both knob lines are sampled this often

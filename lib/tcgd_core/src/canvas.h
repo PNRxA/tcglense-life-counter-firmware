@@ -84,6 +84,15 @@ int qrSize(const std::vector<uint8_t>& qr);  // modules per side (0 = invalid)
 
 // Cut `s` so it fits in `maxWidth` px at `scale`, ending in ".." if cut.
 std::string fitText(const std::string& s, int maxWidth, int scale);
+// The same text for a 5x8 ASCII font: dashes, quotes and accented Latin letters
+// become their plain look-alikes ("Lim-Dul", "Token Creature - Human"); what has
+// none is left for asciiOnly().
+std::string foldText(const std::string& s);
+// `s` (folded) broken at spaces into lines of at most `maxChars[i]` characters
+// for line i (the last value repeats). Too many lines: the last one ends in "..".
+// Words longer than a line are cut. `cut`: whether anything was left out.
+std::vector<std::string> wrapText(const std::string& s, const std::vector<int>& maxChars, int maxLines,
+                                  bool* cut = nullptr);
 // Non-ASCII bytes collapse to '?', one per UTF-8 code point.
 std::string asciiOnly(const std::string& s);
 

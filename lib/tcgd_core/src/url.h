@@ -43,5 +43,8 @@ std::string startGamePath();            // "/games"
 // (V percent-encoded - versions are opaque; N clamped 0..25).
 std::string gamePath(long long gameId, const std::string& since, int waitSeconds);
 std::string lifePath(long long gameId, long long playerId);
+std::string voiceTranscribePath(long long gameId);  // "/games/{id}/voice/transcribe"
+std::string voiceAssistPath(long long gameId);      // "/games/{id}/voice/assist"
+std::string voicePrintPath(const std::string& proposalId);  // "/voice/proposals/{id}/print"
 
 }  // namespace tcgd

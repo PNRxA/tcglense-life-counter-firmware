@@ -1,5 +1,9 @@
 #include "https_transport.h"
 
+#include <esp_task_wdt.h>
+
+#include <algorithm>
+
 #include "backoff.h"
 #include "board_pins.h"
 #include "config.h"
@@ -15,6 +19,45 @@ namespace {
 // A list of 12 games x 12 seats is ~40 KB; anything bigger is not ours.
 constexpr size_t kMaxBody = 64 * 1024;
 const char* kCollect[] = {"Retry-After"};
+// HTTPClient keeps it in 16 bits.
+constexpr uint32_t kMaxTimeoutMs = 65000;
+
+// A borrowed body, handed to HTTPClient a TCP segment at a time: the recording
+// stays in PSRAM, never copied as a whole. It ends early (and the request
+// with it) when cancelled or when sending takes too long altogether. Each piece
+// feeds the watchdog.
+class BodyStream : public Stream {
+ public:
+  BodyStream(const uint8_t* p, size_t n, const std::atomic<bool>* abort)
+      : p_(p), n_(n), abort_(abort), start_(millis()) {}
+  int available() override {
+    if ((abort_ != nullptr && *abort_) || (started_ && millis() - start_ > VOICE_UPLOAD_MS)) return -1;
+    return (int)n_;
+  }
+  size_t readBytes(char* out, size_t len) override {
+    if (!started_) start_ = millis();  // from here on, not from connecting
+    started_ = true;
+    if (len > n_) len = n_;
+    memcpy(out, p_, len);
+    p_ += len;
+    n_ -= len;
+    if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();
+    return len;
+  }
+  int read() override {
+    char c;
+    return readBytes(&c, 1) == 1 ? (uint8_t)c : -1;
+  }
+  int peek() override { return n_ ? *p_ : -1; }
+  size_t write(uint8_t) override { return 0; }
+
+ private:
+  const uint8_t* p_;
+  size_t n_;
+  const std::atomic<bool>* abort_;
+  uint32_t start_;
+  bool started_ = false;
+};
 }  // namespace
 
 void HttpsTransport::configure(const std::string& base, bool https) {
@@ -54,7 +97,7 @@ HttpResponse HttpsTransport::send(const HttpRequest& req, uint32_t timeoutMs) {
     return r;
   }
   std::string url = deviceUrl(base_, req.path);
-  http_.setTimeout(timeoutMs);
+  http_.setTimeout((uint16_t)std::min(timeoutMs, kMaxTimeoutMs));
   if (!http_.begin(client(), String(url.c_str()))) {
     r.status = -1;
     r.error = "bad URL";
@@ -65,8 +108,13 @@ HttpResponse HttpsTransport::send(const HttpRequest& req, uint32_t timeoutMs) {
   if (!req.bearer.empty()) http_.addHeader("Authorization", String(("Bearer " + req.bearer).c_str()));
   int code;
   if (std::string(req.method) == "POST") {
-    http_.addHeader("Content-Type", "application/json");
-    code = http_.sendRequest("POST", (uint8_t*)req.body.data(), req.body.size());
+    http_.addHeader("Content-Type", req.contentType);
+    if (req.data != nullptr) {
+      BodyStream body(req.data, req.dataLen, abort_);
+      code = http_.sendRequest("POST", &body, req.dataLen);
+    } else {
+      code = http_.sendRequest("POST", (uint8_t*)req.body.data(), req.body.size());
+    }
   } else {
     code = http_.GET();
   }

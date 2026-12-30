@@ -17,6 +17,15 @@ and is off unless the server runs with `LIFE_DEVICES_ENABLED=true`.
 | `GET /games/{id}?since=<version>&wait=25` | read / long-poll one game |
 | `POST /games/{id}/players/{player_id}/life` | `{delta, change_id}` |
 
+Voice prints, offered when the answer of `GET /games` has `"voice_print": true`
+(missing means no):
+
+| Call | Purpose |
+|---|---|
+| `POST /games/{id}/voice/transcribe` | the recording as `audio/pcm`: 16 kHz mono 16-bit little endian, 0.1–10 s (at most 320 000 bytes) → `{text}` |
+| `POST /games/{id}/voice/assist` | `{request: text}`, up to ~45 s → `{message, printers, proposals}`, nothing printed yet |
+| `POST /voice/proposals/{proposal_id}/print` | `{printer_id, copies}` → `{duplicate, job_id}` |
+
 ## Where the contract left a choice
 
 The firmware takes the conservative reading wherever the contract is silent:
@@ -45,3 +54,26 @@ The firmware takes the conservative reading wherever the contract is silent:
 - **Starting a game** is retried only after a `429` (refused before it ran);
   a timeout or `5xx` is never resent — the device goes back to the list. A
   rematch answered `404` goes back to the list too.
+
+For voice prints:
+
+- **`transcribe` and `assist` are sent once.** Any failure, a `429` included, shows
+  the server's sentence (plus `Retry-After`); only the user starts over. A read
+  timeout of 45 and 60 s, and 110 s for everything, connecting included.
+- **`print` is retried** with the same id, printer and copies after a network
+  error, a `408`, `429` or `5xx`, or a `2xx` that doesn't parse, with backoff (1 s
+  doubling to 8 s, with jitter, or `Retry-After`) for up to 30 s. The prints go
+  one after another; when one runs out of time the rest aren't tried.
+- **What a failed print means.** The contract says a failure queued nothing. The
+  counter believes that only of an answer with the API's own error body: a lost
+  answer, or a bare `5xx` that may come from a proxy in front of a server that did
+  queue it, ends as *it may have printed*. After such an attempt even a later refusal
+  (`proposal_expired`, say) doesn't settle it, only a `200` does.
+- **Copies 0** means the proposal isn't sent at all.
+- An `assist` answer with proposals but without a printer, or with an id that
+  isn't 1–64 unreserved characters, is refused as a whole.
+- **Cancelling** drops the connection. The server may finish the work, but its
+  answer is never shown.
+- Text is UTF-8 and the font is ASCII: dashes, quotes and accented Latin letters
+  become their plain look-alikes, anything else `?`. The request to the assistant
+  carries the original text.

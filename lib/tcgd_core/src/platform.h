@@ -4,6 +4,7 @@
 // unit tests with fakes. Time is never read here: every call takes `nowMs`
 // (a monotonic millisecond clock that does not wrap - 64-bit).
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 
 #include <string>
@@ -17,6 +18,12 @@ struct HttpRequest {
   const char* method = "GET";  // "GET" or "POST"
   std::string path;            // relative to {server}/api/life-devices/device
   std::string body;            // JSON (POST only)
+  // A binary body instead of `body`, sent as `contentType`. Borrowed, not
+  // copied (a voice clip is 320 KB, in PSRAM): it stays valid until the answer
+  // has been handed to App::onResponse().
+  const uint8_t* data = nullptr;
+  size_t dataLen = 0;
+  const char* contentType = "application/json";
   std::string bearer;          // "" = no Authorization header
 };
 
@@ -29,7 +36,8 @@ struct HttpResponse {
 
 // One kept-alive HTTP(S) connection. The firmware uses TWO instances - one for
 // the long poll, one for everything else - so a knob turn never waits behind
-// a 25 s poll.
+// a 25 s poll. A third exists only while a voice print is open: the assistant
+// can take 45 s.
 class Transport {
  public:
   virtual ~Transport() = default;

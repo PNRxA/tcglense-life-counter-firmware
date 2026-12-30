@@ -5,9 +5,10 @@
     python3 tools/screens_sheet.py docs/screens.png
 
 One lifesim run against tools/mock_server.py (on port 18080, which must be
-free: the address is on screen) goes from first setup to the results of a game.
+free: the address is on screen) goes from first setup to the results of a game, with a voice print on the way.
 The names, lives, hotspot password and pairing code are all made up. Stdlib only.
 """
+import itertools
 import math
 import os
 import re
@@ -20,20 +21,21 @@ from simdriver import ROOT, Sim, fields
 from test_tools import Mock
 
 CAPTIONS = ("Wi-Fi setup", "Pairing", "Game list", "New game",
-            "4-player game", "Local game", "Settings", "Results")
+            "4-player game", "Local game", "Settings", "Results",
+            "Listening", "Heard", "Check it", "Sent")
 COLS, SIZE, GAP, CAPTION_H, SCALE = 4, 360, 24, 56, 4
 BG, FG = (40, 40, 48), (236, 236, 240)
 
 
 def shoot(folder):
     """Render every screen into `folder`; returns the files in CAPTIONS order."""
-    files = []
-    mock = Mock("--port", "18080")
+    files, numbers = [], itertools.count()
+    mock = Mock("--port", "18080", "--voice")
     sim = Sim(mock.url, os.path.join(folder, "state.json"), args=("--wifi", "portal"))
 
     def shot(screen):
         sim.cmd("expect-screen " + screen)
-        files.append(os.path.join(folder, f"{len(files)}.png"))
+        files.append(os.path.join(folder, f"{next(numbers)}.png"))
         sim.cmd("render " + files[-1])
 
     def game(name, seats):
@@ -66,6 +68,28 @@ def shoot(folder):
         sim.cmd("turn 1 -3")
         shot("game")
         sim.cmd("wait WRITE")
+        # A voice print, shown in the last row.
+        mock.post("/mock/voice", {
+            "delay": 1.5, "text": "Two human tokens and a treasure, please.",
+            "message": "Two Humans, and the newest Treasure.",
+            "printers": [{"id": 1, "name": "Kitchen", "online": True}, {"id": 2, "name": "Attic", "online": False}],
+            "proposals": [{"title": "Human", "detail": "Token Creature \u2014 Human 1/1 (TMOM 1)", "copies": 2},
+                          {"title": "Treasure", "detail": "Token Artifact \u2014 Treasure (TOTJ 17)", "copies": 1}]})
+        first = len(files)
+        sim.cmd("tap 180 200")
+        sim.cmd("sleep 2600")
+        shot("voice-listening")
+        sim.cmd("voice-stop")
+        sim.cmd("wait VOICE_HEARD")
+        shot("voice-working")
+        sim.cmd("wait VOICE_PROPOSALS")
+        shot("voice-review")
+        sim.cmd("voice-button right")
+        sim.cmd("voice-button right")
+        sim.cmd("wait VOICE_DONE")
+        shot("voice-result")
+        voice, files[first:] = files[first:], []
+        sim.cmd("wait VOICE_CLOSED")
         sim.cmd("back")
         sim.cmd("offline-new 3 20")
         for turn in ("0 -6", "1 -2", "2 -9"):
@@ -87,7 +111,7 @@ def shoot(folder):
     finally:
         sim.close()
         mock.stop()
-    return files
+    return files + voice
 
 
 def paste_round(sheet, rows, x0, y0):

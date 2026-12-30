@@ -357,6 +357,107 @@ class EndToEnd(unittest.TestCase):
         with open(self.state_file) as f:
             self.assertEqual(json.load(f), {"screen_brightness": 15})
 
+    # ---- voice prints ------------------------------------------------------------
+
+    def voice_in_game(self):
+        m, s = self.start("--auto-approve", "0.3", "--voice")
+        s.cmd("wait APPROVED 20")
+        s.cmd("wait GAMES 10")
+        s.cmd("new-game 4 40 Commander")
+        gid = int(fields(s.next_line("STARTED", 10))["game"])
+        s.cmd("expect-screen game")
+        return m, s, gid
+
+    def test_voice_print(self):
+        m, s, gid = self.voice_in_game()
+        m.post("/mock/voice", {"proposals": [{"title": "Human", "detail": "Token", "copies": 2},
+                                             {"title": "Clue", "detail": "Token", "copies": 1}]})
+        s.cmd("turn 1 -4")  # just before: still sent while it listens
+        s.cmd("voice 900")
+        self.assertIn("silent=false", s.next_line("VOICE_CLIP", 5))
+        s.cmd("wait VOICE_PROPOSALS 10")
+        s.cmd("expect-unsent 0")
+        self.assertEqual(m.game(gid)["players"][1]["life"], 36)
+        v = m.state()["voice"]
+        self.assertEqual(len(v["clips"]), 1)
+        self.assertGreater(v["clips"][0]["bytes"], 16000)
+        self.assertGreater(v["clips"][0]["peak"], 5000)  # the gain
+        self.assertEqual(v["asked"], ["print two human tokens"])
+        s.cmd("knob 1")
+        s.cmd("voice-button right")
+        self.assertEqual(m.state()["voice"]["jobs"], [])  # nothing before Print
+        s.cmd("voice-button right")
+        s.cmd("wait VOICE_DONE 10")
+        self.assertEqual([(j["title"], j["copies"], j["printer_id"]) for j in m.state()["voice"]["jobs"]],
+                         [("Human", 3, 3), ("Clue", 1, 3)])
+        s.cmd("wait VOICE_CLOSED 10")
+        s.cmd("expect-screen game")
+        s.cmd("expect-life 1 36")
+
+    def test_voice_print_lost_answers_print_once(self):
+        m, s, _ = self.voice_in_game()
+        s.cmd("voice 500")
+        s.cmd("wait VOICE_PROPOSALS 10")
+        m.post("/mock/lose-print", {"count": 1})
+        s.cmd("voice-button right")
+        s.cmd("wait VOICE_RETRY 10")
+        self.assertIn("duplicate=true", s.next_line("VOICE_JOB", 15))
+        self.assertIn("queued=1", s.next_line("VOICE_DONE", 5))
+        self.assertEqual(len(m.state()["voice"]["jobs"]), 1)
+
+    def test_voice_print_errors(self):
+        m, s, _ = self.voice_in_game()
+
+        def count(route):
+            return len([r for r in m.state()["requests"] if r[1].endswith("/voice/" + route)])
+
+        s.cmd("mic silence")
+        s.cmd("voice 500")
+        self.assertIn("Nothing was heard", s.next_line("VOICE_MESSAGE", 5))
+        s.cmd("voice-button right")
+        s.cmd("mic broken")
+        s.cmd("tap 180 200")
+        self.assertIn("Can't listen", s.next_line("VOICE_MESSAGE", 5))
+        s.cmd("voice-button right")
+        self.assertEqual(count("transcribe"), 0)
+        s.cmd("mic tone")
+        for n, route in enumerate(("transcribe", "assist"), 1):
+            m.post("/mock/fail", {"route": route, "status": 503, "error": f"No {route} now."})
+            s.cmd("voice 500")
+            self.assertIn(f"No {route} now.", s.next_line("VOICE_MESSAGE", 10))
+            time.sleep(1.5)
+            self.assertEqual((count("transcribe"), count("assist")), (n, n - 1))  # not repeated
+            s.cmd("voice-button right")
+            s.cmd("expect-screen game")
+        m.post("/mock/voice", {"printers": []})
+        s.cmd("voice 500")
+        self.assertIn("Pair a printer", s.next_line("VOICE_MESSAGE", 10))
+        s.cmd("voice-button left")
+        s.cmd("expect-screen voice-listening")
+        s.cmd("long")
+        s.cmd("expect-screen game")
+        self.assertEqual(m.state()["voice"]["jobs"], [])
+
+    def test_voice_print_cancel_drops_the_answer(self):
+        m, s, _ = self.voice_in_game()
+        m.post("/mock/voice", {"delay": 8})
+        s.cmd("voice 500")
+        s.cmd("wait VOICE_HEARD 10")
+        s.cmd("sleep 300")
+        started = time.time()
+        s.cmd("swipe-right")
+        s.cmd("expect-screen game")
+        s.cmd("wait VOICE_LATE 5")  # the connection is dropped, not waited for
+        self.assertLess(time.time() - started, 5)
+        s.cmd("expect-screen game")
+
+    def test_no_voice_print_without_the_flag(self):
+        m, s, _ = self.paired_in_game()
+        s.cmd("tap 180 200")
+        s.cmd("expect-screen game")
+        s.cmd("sleep 300")
+        self.assertEqual(s.has("VOICE_"), [])
+
     def test_render_and_layouts(self):
         m, s, gid = self.paired_in_game(players=12)
         out = os.path.join(self._td.name, "game.png")

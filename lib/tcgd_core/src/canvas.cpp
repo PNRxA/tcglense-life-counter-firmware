@@ -1,5 +1,6 @@
 #include "canvas.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include "font5x8.h"
@@ -170,6 +171,63 @@ std::string fitText(const std::string& s0, int maxWidth, int scale) {
   while (!s.empty() && textWidth(s.size() + 2, scale) > maxWidth) s.pop_back();
   while (!s.empty() && s.back() == ' ') s.pop_back();
   return s + "..";
+}
+
+std::string foldText(const std::string& s) {
+  // U+00C0..U+00FF, one or two letters each.
+  static const char* const kLatin[64] = {
+      "A", "A", "A", "A", "A", "A", "AE", "C", "E", "E", "E", "E", "I", "I", "I", "I",
+      "D", "N", "O", "O", "O", "O", "O",  "x", "O", "U", "U", "U", "U", "Y", "Th", "ss",
+      "a", "a", "a", "a", "a", "a", "ae", "c", "e", "e", "e", "e", "i", "i", "i", "i",
+      "d", "n", "o", "o", "o", "o", "o",  "/", "o", "u", "u", "u", "u", "y", "th", "y"};
+  std::string out;
+  for (size_t i = 0; i < s.size(); i++) {
+    unsigned char c = (unsigned char)s[i], d = i + 1 < s.size() ? (unsigned char)s[i + 1] : 0;
+    unsigned char e = i + 2 < s.size() ? (unsigned char)s[i + 2] : 0;
+    if (c == 0xC3 && d >= 0x80 && d <= 0xBF) {
+      out += kLatin[d - 0x80];
+      i++;
+    } else if (c == 0xC2 && (d == 0xA0 || d == 0xAD)) {  // no-break space, soft hyphen
+      if (d == 0xA0) out += ' ';
+      i++;
+    } else if (c == 0xE2 && d == 0x80 && ((e >= 0x90 && e <= 0x9E) || e == 0xA2 || e == 0xA6)) {
+      out += e <= 0x95 ? "-" : e <= 0x9B ? "'" : e <= 0x9E ? "\"" : e == 0xA2 ? "*" : "...";
+      i += 2;
+    } else if (c == 0xE2 && d == 0x88 && e == 0x92) {  // minus
+      out += '-';
+      i += 2;
+    } else {
+      out += (char)c;
+    }
+  }
+  return out;
+}
+
+std::vector<std::string> wrapText(const std::string& s0, const std::vector<int>& maxChars, int maxLines, bool* cut) {
+  std::string s = asciiOnly(foldText(s0));
+  std::vector<std::string> lines;
+  size_t p = s.find_first_not_of(' ');
+  if (cut) *cut = false;
+  while (p != std::string::npos && (int)lines.size() < maxLines) {
+    size_t width = (size_t)std::max(3, maxChars[std::min(lines.size(), maxChars.size() - 1)]);
+    size_t end = s.size();
+    if (end - p > width) {
+      end = s.rfind(' ', p + width);  // a space just past the line still ends it
+      if (end == std::string::npos || end <= p) end = p + width;
+    }
+    size_t next = s.find_first_not_of(' ', end);
+    if (next != std::string::npos && (int)lines.size() + 1 == maxLines) {
+      std::string last = s.substr(p, width - 2);
+      while (!last.empty() && last.back() == ' ') last.pop_back();
+      lines.push_back(last + "..");
+      if (cut) *cut = true;
+      return lines;
+    }
+    while (end > p && s[end - 1] == ' ') end--;
+    lines.push_back(s.substr(p, end - p));
+    p = next;
+  }
+  return lines;
 }
 
 }  // namespace tcgd

@@ -12,6 +12,13 @@ without a TCGLense instance:
     GET  /api/life-devices/device/games/{id}?since=&wait=0..25
     POST /api/life-devices/device/games/{id}/players/{player_id}/life
 
+and, with --voice (or after /mock/voice), voice prints - every clip is heard as
+the same words, and the "assistant" always proposes the same prints:
+
+    POST /api/life-devices/device/games/{id}/voice/transcribe   (audio/pcm)
+    POST /api/life-devices/device/games/{id}/voice/assist
+    POST /api/life-devices/device/voice/proposals/{id}/print
+
 plus /mock/* admin routes that play the part of the signed-in user and of
 trouble on the wire:
 
@@ -25,10 +32,18 @@ trouble on the wire:
     POST /mock/revoke            {}  -> every device token stops working (401)
     POST /mock/fail              {"route": "life", "status": 503, "count": 2}
                                  (next N requests to that route answer `status`;
-                                  route: pair|token|games|start|game|life)
+                                  route: pair|token|games|start|game|life|
+                                  transcribe|assist|print; optional "error", "code",
+                                  "retry_after", and "bare": true for a proxy's error page)
     POST /mock/lose-response     {"count": 1}  next N life writes are APPLIED, then the
                                  connection is closed without an answer (a lost response)
-    GET  /mock/state             -> pairings, devices, games, events, request log
+    POST /mock/lose-print        {"count": 1}  the same for voice prints
+    POST /mock/voice             any of {"enabled": true, "text": "...", "message": "...",
+                                 "delay": 2 (seconds the assistant thinks),
+                                 "printers": [{"id", "name", "online"}],
+                                 "proposals": [{"title", "detail", "copies"}]}
+    GET  /mock/state             -> pairings, devices, games, events, request log,
+                                 voice: clips, proposals, jobs
 
 It is NOT the real server: no database, no users, and only the validation the
 device can observe. The contract lives in TCGLense's docs/api-contracts.md,
@@ -43,6 +58,7 @@ import hashlib
 import json
 import re
 import secrets
+import struct
 import sys
 import threading
 import time
@@ -53,6 +69,16 @@ from urllib.parse import parse_qs, urlparse
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 DEVICE = "/api/life-devices/device"
 CHANGE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+
+
+VOICE_MAX_BYTES = 512 * 1024
+VOICE = {
+    "text": "print two human tokens",
+    "message": "Two 1/1 white Human tokens.",
+    "delay": 0,
+    "printers": [{"id": 3, "name": "Kitchen", "online": True}],
+    "proposals": [{"title": "Human", "detail": "Token Creature \u2014 Human 1/1 (TMOM 1)", "copies": 2}],
+}
 
 
 def norm_code(code: str) -> str:
@@ -80,6 +106,12 @@ class State:
         self.lose_responses = 0
         self.token_calls = 0
         self.requests = []
+        self.voice = dict(VOICE, enabled=args.voice)
+        self.lose_prints = 0
+        self.clips = []  # {bytes, peak, device_id} of every accepted recording
+        self.asked = []  # every request to the assistant
+        self.proposals = {}  # id -> {device_id, title, job}
+        self.jobs = []  # {id, proposal, title, printer_id, copies}
 
     # ---- games --------------------------------------------------------------
     def new_game(self, count, starting_life=20, name=None, fmt=None, players=None):
@@ -134,6 +166,7 @@ def parse_args(argv=None):
     ap.add_argument("--advertised-ttl", type=int, default=None, help="expires_in sent (default = pair-ttl)")
     ap.add_argument("--rate-limit-every", type=int, default=0, help="every Nth /token call answers 429")
     ap.add_argument("--demo-games", type=int, default=0, help="start N 4-seat games at boot")
+    ap.add_argument("--voice", action="store_true", help="offer voice prints (voice_print: true)")
     ap.add_argument("--quiet", action="store_true")
     return ap.parse_args(argv)
 
@@ -194,10 +227,14 @@ def make_server(args):
             f = st.fail.get(route)
             if f and f[1] > 0:
                 f[1] -= 1
-                if f[0] == 429:
-                    self.send(429, {"error": "slow down"}, {"Retry-After": "1"})
-                else:
-                    self.err(f[0], "injected failure")
+                extra = f[2]
+                if extra.get("bare"):
+                    self.send(f[0])
+                    return True
+                o = {"error": extra.get("error", "slow down" if f[0] == 429 else "injected failure")}
+                if extra.get("code"):
+                    o["code"] = extra["code"]
+                self.send(f[0], o, {"Retry-After": str(extra.get("retry_after", 1))} if f[0] == 429 else None)
                 return True
             return False
 
@@ -213,7 +250,9 @@ def make_server(args):
                         "devices": [{"id": d["id"], "name": d["name"], "revoked": d["revoked"]}
                                     for d in st.devices.values()],
                         "games": [st.view(g) | {"deleted": st.games[g]["deleted"]} for g in st.games],
-                        "events": st.events, "requests": st.requests[-200:]})
+                        "events": st.events, "requests": st.requests[-200:],
+                        "voice": {"clips": st.clips, "asked": st.asked, "proposals": st.proposals,
+                                  "jobs": st.jobs}})
             if u.path == DEVICE + "/games":
                 if self.injected("games"):
                     return
@@ -223,7 +262,8 @@ def make_server(args):
                 with st.lock:
                     act = [g for g in st.games.values() if not g["deleted"] and g["status"] == "active"]
                     act.sort(key=lambda g: (g["started_at"], g["id"]), reverse=True)
-                    return self.send(200, {"games": [st.view(g["id"]) for g in act[:limit]]})
+                    return self.send(200, {"games": [st.view(g["id"]) for g in act[:limit]],
+                                           "voice_print": st.voice["enabled"]})
             m = re.fullmatch(DEVICE + r"/games/(\d+)", u.path)
             if m:
                 if self.injected("game"):
@@ -256,6 +296,9 @@ def make_server(args):
         def do_POST(self):
             u = urlparse(self.path)
             st.requests.append(["POST", u.path])
+            m = re.fullmatch(DEVICE + r"/games/(\d+)/voice/transcribe", u.path)
+            if m:
+                return self.transcribe(int(m.group(1)))
             b = self.body()
             if b == "too_big":
                 return self.err(400, "body too large")
@@ -363,7 +406,94 @@ def make_server(args):
                         self.connection.shutdown(2)
                         return
                     return self.send(200, {"duplicate": False, "event_id": ev, "game": st.view(gid)})
+            m = re.fullmatch(DEVICE + r"/games/(\d+)/voice/assist", u.path)
+            if m:
+                return self.assist(int(m.group(1)), b)
+            m = re.fullmatch(DEVICE + r"/voice/proposals/([A-Za-z0-9_-]{1,64})/print", u.path)
+            if m:
+                return self.voice_print(m.group(1), b)
             return self.err(404, "not found")
+
+        # ---- voice prints ------------------------------------------------------
+        def voice_gate(self, route, gid=None):
+            """The device, or None once the refusal has been sent."""
+            if not st.voice["enabled"]:
+                self.err(404, "not found")
+                return None
+            if self.injected(route):
+                return None
+            dev = self.device()
+            if not dev:
+                self.err(401, "unauthorized")
+                return None
+            with st.lock:
+                if gid is not None and not st.live(gid):
+                    self.err(404, "not found")
+                    return None
+            if gid is not None and not st.voice["printers"]:
+                self.err(409, "Pair a printer in TCGLense first.", "no_printer")
+                return None
+            return dev
+
+        def transcribe(self, gid):
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > VOICE_MAX_BYTES:
+                self.close_connection = True
+                return self.err(413, "The recording is too long.")
+            raw = self.rfile.read(n)
+            dev = self.voice_gate("transcribe", gid)
+            if not dev:
+                return
+            if self.headers.get("Content-Type") != "audio/pcm" or n % 2 or n < 3200:
+                return self.err(422, "That isn't a usable recording.")
+            peak = max(abs(v) for v in struct.unpack(f"<{n // 2}h", raw))
+            with st.lock:
+                st.clips.append({"bytes": n, "peak": peak, "device_id": dev["id"]})
+            return self.send(200, {"text": st.voice["text"]})
+
+        def assist(self, gid, b):
+            dev = self.voice_gate("assist", gid)
+            if not dev:
+                return
+            ask = b.get("request")
+            if not isinstance(ask, str) or not 1 <= len(ask) <= 500:
+                return self.err(422, "bad request")
+            v = dict(st.voice)
+            time.sleep(v["delay"])
+            out = []
+            with st.lock:
+                st.asked.append(ask)
+                for p in v["proposals"]:
+                    pid = secrets.token_urlsafe(12)
+                    st.proposals[pid] = {"device_id": dev["id"], "title": p["title"], "job": None}
+                    out.append({"id": pid, "title": p["title"], "detail": p.get("detail", ""),
+                                "copies": p.get("copies", 1)})
+            return self.send(200, {"message": v["message"], "printers": v["printers"], "proposals": out})
+
+        def voice_print(self, pid, b):
+            dev = self.voice_gate("print")
+            if not dev:
+                return
+            printer, copies = b.get("printer_id"), b.get("copies")
+            if not isinstance(copies, int) or not 1 <= copies <= 10:
+                return self.err(422, "copies out of range")
+            with st.lock:
+                p = st.proposals.get(pid)
+                if not p or p["device_id"] != dev["id"]:
+                    return self.err(404, "That proposal has expired. Ask again.", "proposal_expired")
+                if p["job"]:
+                    return self.send(200, {"duplicate": True, "job_id": p["job"]})
+                if not any(x["id"] == printer for x in st.voice["printers"]):
+                    return self.err(404, "not found")
+                p["job"] = 41 + len(st.jobs)
+                st.jobs.append({"id": p["job"], "proposal": pid, "title": p["title"],
+                                "printer_id": printer, "copies": copies})
+                if st.lose_prints > 0:
+                    st.lose_prints -= 1
+                    self.close_connection = True
+                    self.connection.shutdown(2)
+                    return
+                return self.send(200, {"duplicate": False, "job_id": p["job"]})
 
         def admin(self, path, b):
             with st.lock:
@@ -380,10 +510,16 @@ def make_server(args):
                     st.lock.notify_all()
                     return self.send(200, {"ok": True})
                 if path == "/mock/fail":
-                    st.fail[b["route"]] = [int(b.get("status", 503)), int(b.get("count", 1))]
+                    st.fail[b["route"]] = [int(b.get("status", 503)), int(b.get("count", 1)), b]
                     return self.send(200, {"ok": True})
                 if path == "/mock/lose-response":
                     st.lose_responses = int(b.get("count", 1))
+                    return self.send(200, {"ok": True})
+                if path == "/mock/lose-print":
+                    st.lose_prints = int(b.get("count", 1))
+                    return self.send(200, {"ok": True})
+                if path == "/mock/voice":
+                    st.voice.update(b)
                     return self.send(200, {"ok": True})
                 m = re.fullmatch(r"/mock/games/(\d+)/(life|finish|delete|remove-seat)", path)
                 if m:

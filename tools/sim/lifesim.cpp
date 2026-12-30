@@ -2,8 +2,8 @@
 //
 // The very App state machine, sync engine, layout and renderer the device
 // runs, driven by a script instead of a touch panel and a knob, talking to a
-// real (or mock) TCGLense server over two plain-HTTP connections - one for the
-// long poll, one for everything else - exactly like the firmware.
+// real (or mock) TCGLense server over plain-HTTP connections - one for the long
+// poll, one for voice prints, one for everything else - exactly like the firmware.
 //
 //   lifesim --server http://127.0.0.1:18080 --script "wait APPROVED; select new; ..."
 //   lifesim --server ... --stdin            (one command per line; "DONE <cmd>" after each)
@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -39,6 +40,7 @@
 #include "posix_transport.h"
 #include "screens.h"
 #include "url.h"
+#include "voice_audio.h"
 
 using namespace tcgd;
 
@@ -55,6 +57,7 @@ Options:
                       offline game are kept (default .lifesim.json, mode 0600)
   --wifi STATE        Wi-Fi at the start: up (default), down (connecting to a saved
                       one) or portal (first-time setup, never online)
+  --no-mic            a board without a microphone: no voice prints
   --script S          commands separated by ';' or newlines
   --script-file F     commands from a file
   --stdin             commands from stdin, one per line; prints "DONE <cmd>" after each
@@ -74,6 +77,17 @@ Commands:
                           their answers are dropped, as if the connection died
   poll off|on             (test hook) hold back the long-poll channel, e.g. to make a
                           write - not the poll - be the first to meet a finished game
+  mic tone|silence|dead|broken|FILE [SPEED]
+                          what the pretend microphone hears from now on: a wavering tone
+                          (the default), nothing, no data at all, a driver error, or a
+                          16 kHz mono 16-bit WAV / raw PCM file, repeated. SPEED: N times
+                          faster than real time (default 1)
+  lose-print N            (test hook) like lose-response, for voice prints
+  voice [MS]              tap the microphone, let it listen for MS (default 1000), tap again
+  voice-stop              tap while it listens
+  voice-button left|right tap a button of the voice screens (Cancel / Next or Print,
+                          Try again / Close), once it accepts taps
+  voice-printer           tap the printer's row in the review
   tap X Y | long | back | swipe-left|right|up|down
   knob N                  N detents (negative = the other way), 40 ms apart
   seat I                  tap seat I (0-based) on the game screen (also an offline game)
@@ -278,12 +292,13 @@ bool parseWifi(const std::string& s, WifiState& out) {
 
 class Sim {
  public:
-  Sim(const std::string& server, const std::string& stateFile, bool quiet, WifiState wifi)
+  Sim(const std::string& server, const std::string& stateFile, bool quiet, WifiState wifi, bool mic)
       : storage_(stateFile), quiet_(quiet) {
     AppConfig cfg;
     cfg.model = "lifesim";
     cfg.firmware = TCGD_FIRMWARE_VERSION;
     cfg.ledRing = true;
+    cfg.mic = mic;
     app_.reset(new App(cfg, storage_, rng_, [this](const std::string& s) { onLog(s); }));
     StoredSettings st;
     storage_.load(st);
@@ -293,12 +308,14 @@ class Sim {
     app_->begin(st, nowMs());
     app_->setPortalInfo("TCGLense-Life-SIM0", "simulated1", "192.168.4.1");
     app_->setWifi(wifi, nowMs());
+    setMic("tone", 1);
   }
 
   bool start(std::string& err) {
-    for (int i = 0; i < 2; i++)
+    for (int i = 0; i < kChannels; i++)
       if (!transport_[i].configure(server_, err)) return false;
-    for (int i = 0; i < 2; i++) threads_.emplace_back([this, i] { netLoop((Channel)i); });
+    threads_.emplace_back([this] { micLoop(); });
+    for (int i = 0; i < kChannels; i++) threads_.emplace_back([this, i] { netLoop((Channel)i); });
     threads_.emplace_back([this] { tickLoop(); });
     return true;
   }
@@ -341,6 +358,22 @@ class Sim {
       pollPaused_ = arg(1) == "off";
       return 0;
     }
+    if (c == "lose-print") {
+      transport_[(int)Channel::Voice].losePrintResponses = (int)num(1);
+      return 0;
+    }
+    if (c == "mic") return setMic(arg(1), w.size() > 2 ? (int)num(2) : 1) ? 0 : usage(line);
+    if (c == "voice") return voice(w.size() > 1 ? (int)num(1) : 1000);
+    if (c == "voice-stop") {
+      if (!waitScreen(Screen::VoiceListening, 1)) return fail(3, "not listening");
+      return gesture(GestureType::Tap, 180, 180);
+    }
+    if (c == "voice-button") {
+      if (arg(1) != "left" && arg(1) != "right") return usage(line);
+      sleepMs(VoiceConfig().tapGuardMs + 50);
+      return gesture(GestureType::Tap, 180 + (arg(1) == "left" ? -kVoiceButtonDx : kVoiceButtonDx), kVoiceButtonY);
+    }
+    if (c == "voice-printer") return gesture(GestureType::Tap, 180, kVoicePrinterRow.y);
     if (c == "tap") return gesture(GestureType::Tap, (int)num(1), (int)num(2));
     if (c == "long") return gesture(GestureType::LongPress, 180, 180);
     if (c == "back" || c == "swipe-right") return gesture(GestureType::SwipeRight, 60, 180);
@@ -542,6 +575,88 @@ class Sim {
     return 0;
   }
 
+  // ---- voice prints --------------------------------------------------------------
+  bool setMic(const std::string& what, int speed) {
+    std::vector<int16_t> pcm;
+    if (what == "tone") {
+      // About as loud as speech at 1 m reads on the real microphone, DC offset included.
+      for (int i = 0; i < (int)kVoiceRate * 2; i++) {
+        double t = (double)i / kVoiceRate, swell = 0.55 + 0.45 * std::sin(t * 2 * M_PI * 1.5) * std::sin(t * 2 * M_PI * 0.5);
+        pcm.push_back((int16_t)(1360 + 900 * swell * std::sin(t * 2 * M_PI * 220)));
+      }
+    } else if (what == "silence") {
+      pcm.assign(kVoiceRate, 1360);
+    } else if (what != "dead" && what != "broken") {
+      std::ifstream f(what, std::ios::binary);
+      std::stringstream ss;
+      ss << f.rdbuf();
+      std::string b = ss.str();
+      size_t from = 0;
+      if (b.compare(0, 4, "RIFF") == 0) {
+        size_t d = b.find("data", 12);
+        if (d == std::string::npos) return false;
+        from = d + 8;
+      }
+      if (b.size() < from + 2) return false;
+      pcm.resize((b.size() - from) / 2);
+      memcpy(pcm.data(), b.data() + from, pcm.size() * 2);
+    }
+    std::lock_guard<std::mutex> l(mu_);
+    mic_ = what;
+    micPcm_ = pcm;
+    micSpeed_ = speed < 1 ? 1 : speed;
+    return true;
+  }
+
+  int voice(int ms) {
+    {
+      std::lock_guard<std::mutex> l(mu_);
+      if (app_->screen() != Screen::Game || !app_->voiceAvailable()) return fail(3, "no voice print here");
+      MicSpot m = micSpot(app_->layout());
+      Gesture g;
+      g.type = GestureType::Tap;
+      g.x = m.x;
+      g.y = m.y;
+      app_->onGesture(g, nowMs());
+      if (app_->screen() != Screen::VoiceListening) return fail(3, "it doesn't listen");
+    }
+    sleepMs((uint64_t)ms);
+    return gesture(GestureType::Tap, 180, 180);
+  }
+
+  // The device's recorder (voice_audio.h) on pretend samples.
+  void micLoop() {
+    std::vector<int16_t> clip(kVoiceMaxSamples);
+    for (;;) {
+      sleepMs(10);
+      std::unique_lock<std::mutex> l(mu_);
+      uint32_t rec = app_->voice().mic();
+      if (rec == 0) continue;
+      std::string mic = mic_;
+      std::vector<int16_t> pcm = micPcm_;
+      int speed = micSpeed_;
+      if (mic == "broken") {
+        app_->onMicFailed(rec, "simulated", nowMs());
+        continue;
+      }
+      VoiceRecorder r;
+      r.begin(clip.data(), clip.size());
+      size_t at = 0;
+      while (app_->voice().mic() == rec && !r.full()) {
+        l.unlock();
+        std::vector<int16_t> chunk;
+        for (int i = 0; i < (int)VoiceRecorder::kBlock * speed && !pcm.empty(); i++) chunk.push_back(pcm[at++ % pcm.size()]);
+        r.feed(chunk.data(), chunk.size());
+        sleepMs(50);
+        l.lock();
+        if (r.count() > 0) app_->onMicLevel(rec, r.ms(), r.level(), nowMs());
+      }
+      bool silent = r.silent();
+      r.finish();
+      app_->onMicClip(rec, clip.data(), r.count(), silent, nowMs());
+    }
+  }
+
   // From the button or the list's item to OfflineMenu / OfflineNew.
   int offline() {
     std::lock_guard<std::mutex> l(mu_);
@@ -612,6 +727,17 @@ class Sim {
     if (app_->offlineOpen() && app_->offlineGame().exists())
       s += " offline_lives=" + app_->offlineGame().lives() +
            " offline_selected=" + std::to_string(app_->offlineGame().selected());
+    const VoiceFlow& v = app_->voice();
+    if (app_->voiceAvailable()) s += " voice=available";
+    if (v.state() == VoiceState::Review) {
+      const VoiceProposal& p = v.reply().proposals[v.page()];
+      s += " page=" + std::to_string(v.page() + 1) + "/" + std::to_string(v.pages()) + " title=\"" + p.title +
+           "\" copies=" + std::to_string(p.copies) + " printer=\"" + v.printer().name + "\"";
+    } else if (v.state() == VoiceState::Message) {
+      s += " message=\"" + v.message() + "\"";
+    } else if (v.state() == VoiceState::Thinking) {
+      s += " heard=\"" + v.heard() + "\"";
+    }
     s += " unsent=" + std::to_string(app_->unsentChanges()) + " led=" + std::to_string(app_->ledBrightness()) +
          " brightness=" + std::to_string(app_->screenBrightness()) +
          " dim_after=" + std::to_string(app_->dimAfter()) + " screen_off=" + std::to_string(app_->screenOff());
@@ -649,6 +775,7 @@ class Sim {
       {
         std::lock_guard<std::mutex> l(mu_);
         have = app_->nextRequest(ch, nowMs(), req, timeout);
+        if (have) transport_[(int)ch].abort = false;
       }
       if (!have) {
         sleepMs(20);
@@ -665,6 +792,7 @@ class Sim {
       {
         std::lock_guard<std::mutex> l(mu_);
         app_->tick(nowMs());
+        transport_[(int)Channel::Voice].abort = app_->voice().abortRequest();
       }
       sleepMs(20);
     }
@@ -676,7 +804,10 @@ class Sim {
   std::unique_ptr<App> app_;
   std::string server_;
   std::mutex mu_;
-  PosixTransport transport_[2];
+  PosixTransport transport_[kChannels];
+  std::string mic_;  // see setMic()
+  std::vector<int16_t> micPcm_;
+  int micSpeed_ = 1;
   std::vector<std::thread> threads_;
   std::atomic<bool> pollPaused_{false};
   std::mutex logMu_;
@@ -692,7 +823,7 @@ int main(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IOLBF, 0);
   std::string server, stateFile = ".lifesim.json", script, layouts;
   WifiState wifi = WifiState::Up;
-  bool fromStdin = false, keepGoing = false, quiet = false, ascii = false;
+  bool mic = true, fromStdin = false, keepGoing = false, quiet = false, ascii = false;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     auto val = [&]() -> std::string {
@@ -710,7 +841,8 @@ int main(int argc, char** argv) {
         fprintf(stderr, "--wifi is up, down or portal\n");
         return 4;
       }
-    } else if (a == "--script") script += val() + "\n";
+    } else if (a == "--no-mic") mic = false;
+    else if (a == "--script") script += val() + "\n";
     else if (a == "--script-file") {
       std::ifstream f(val());
       std::stringstream ss;
@@ -734,7 +866,7 @@ int main(int argc, char** argv) {
     fprintf(stderr, "--server is required\n%s", kUsage);
     return 4;
   }
-  Sim sim(server, stateFile, quiet, wifi);
+  Sim sim(server, stateFile, quiet, wifi, mic);
   std::string err;
   if (!sim.start(err)) {
     fprintf(stderr, "%s\n", err.c_str());

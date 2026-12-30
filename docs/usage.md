@@ -51,6 +51,8 @@ What every screen, gesture and light does, and what to check when something goes
    while that is highlighted deletes, so by touch alone it takes two: the first
    highlights it. A tap beside the two does nothing.
 
+7. **Print by voice.** See [below](#printing-by-voice).
+
 The firmware version is at the bottom of every screen except the life counters
 (a tracked game's or a local one's).
 
@@ -106,6 +108,59 @@ channel's worth of power, so a pure colour runs at full duty and a mixed one
 shares it. For 13 LEDs that is at most ~273 mA by calculation (~52 mA at the
 default 15 %); all channels fully on would be about three times the 273. The
 ring runs off the battery rail, whose capacity isn't documented. A lower brightness makes the battery last longer.
+
+## Printing by voice
+
+In a tracked game, tap the middle of the screen, say what you want printed ("two
+human tokens and a treasure"), check it, and tap *Print*: it comes out of the
+thermal printer paired to your TCGLense account.
+
+> [!NOTE]
+> **The microphone has never been tried on a real counter by this project.** The
+> pins and settings come from other firmware for the same board (see
+> [Hardware](hardware.md)); everything after it ran only in the simulator.
+
+> [!IMPORTANT]
+> **What you say leaves the counter.** The recording, up to 10 seconds, is sent to
+> your TCGLense server, which passes it to **ElevenLabs** to be turned into text; the
+> text then goes to the server's assistant. The microphone runs only while the
+> *Listening* screen is up, never in the background. The counter keeps the
+> recording in memory until you are done, never in flash, and writes neither it
+> nor your words to its log.
+
+A small microphone shows where to tap: at the bottom of the centre disc with 3 or
+more seats (the whole disc works), a button of its own with 1 or 2. It is only
+there if the server offers voice prints to your account, the board has a microphone
+(the Guition; the Waveshare build doesn't use one) and Wi-Fi is up. Local games
+don't have it. Whether the server offers it is learned with the game list, so after
+switching it on there, go back to the list once.
+
+1. **Listening.** Speak. The bars follow your voice, with the seconds left below.
+   Tap when you are done; it stops by itself after 10 seconds. Hold, or swipe
+   right, to cancel. If nothing was heard it says so and sends nothing.
+2. **You said.** What was understood, while the assistant looks for it. That can
+   take most of a minute. Hold to cancel: an answer that comes later is ignored.
+3. **Print this?** One page per thing to print, up to five. Turn the knob for the
+   number of copies, 0 to 10; 0 skips it. With more than one printer, tap
+   its row to change it; a printer that isn't connected is marked *offline* and
+   prints when it is back, if that is within 10 minutes. *Next* goes on, a swipe back;
+   **nothing is sent before you tap *Print*** on the last page. Leave it alone
+   for 90 seconds and it closes without printing.
+   If there is nothing to print the assistant says why, with *Try again* and *Close*.
+4. **Sent to …** and back to the game. If not everything went through, the counter
+   lists each print: *Queued*, *Not printed* with the reason, *Not sent*, or
+   *No answer - it may have printed*. Look at the printer before asking for that last
+   one again.
+
+The game goes on underneath: changes made just before are sent, others' arrive, and
+the screen stays lit. If the game finishes or is deleted meanwhile, a voice
+print closes unprinted, unless *Print* was already tapped: that is seen
+through. Removing the device in TCGLense or changing the server closes it as well.
+Without Wi-Fi, listening and waiting end with a message; a page being checked stays.
+
+The motor ticks when listening starts and stops. The LED ring is blue while it
+listens, every fourth LED until it is done, and green when everything is sent.
+Build with `-DTCGD_VOICE=0` to leave the feature out.
 
 ## Behaviour worth knowing
 
@@ -187,6 +242,12 @@ ring runs off the battery rail, whose capacity isn't documented. A lower brightn
   has its own HTTPS connection; everything else (writes, reads, the list,
   pairing) uses a second one, so a knob turn never waits behind a poll. A poll
   answer that was overtaken by a write's answer is discarded and re-polled.
+- **A third connection** exists only while a voice print is open, so that the
+  assistant's long answer holds up neither of the others.
+- **Voice requests are sent once.** Turning speech into text and the assistant cost
+  the server's owner money, so a failure is shown and *Try again* starts over.
+  Only a print is repeated by itself: up to 30 s, with the same id, which
+  the server queues once however often it arrives.
 - **The game ends underneath you:** finished in the app → the device shows the
   results (knob picks *Games* or *Rematch*, tap confirms) and stops polling;
   anything still buffered is dropped (the server refuses it with
@@ -223,4 +284,7 @@ ring runs off the battery rail, whose capacity isn't documented. A lower brightn
 | "This device was removed - pair it again" | The device was unpaired in TCGLense, or the password was reset. Approve the new code. |
 | Restarts over and over during first-time setup or on battery | Update to v0.2.1 or later: earlier versions could crash when both network tasks started at once (`No free interrupt inputs for AES interrupt` in the log). The fix was confirmed on the Guition board, on USB-C and on battery. If the screen says "Restarted: low voltage", the supply really did sag: charge the battery, plug in USB-C or lower the LED brightness. |
 | TLS errors in the log | A self-hosted HTTPS server needs a certificate from a public CA (Let's Encrypt is fine). Use `http://` on a LAN otherwise. |
+| No microphone in the middle | The server must offer voice prints (go back to the game list once after switching it on), Wi-Fi must be up, and it must be a tracked game on the Guition board. |
+| "Nothing was heard" although you spoke | The microphone or its settings: see step 21 of the [checklist](power-on-checklist.md). |
+| "Can't listen: not enough memory" | Internal memory was too short for another secure connection. Restart the counter; if it stays, please report the `voice print: internal RAM` line of the log. |
 | Want to start over | Settings → *Forget pairing* (also remove the device in TCGLense), Settings → *Wi-Fi & server*, or flash the full image (wipes NVS). |
