@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Flash the TCGLense life-counter firmware onto a Guition JC3636K718C (or the
-# Waveshare ESP32-S3-Knob-Touch-LCD-1.8 with --board ws-knob-18).
+# Flash the TCGLense life-counter firmware onto a Guition JC3636K718C.
 # Run with --help for usage. Untested on a real device -- see docs/development.md.
 set -euo pipefail
 
@@ -17,7 +16,7 @@ FLASH_FREQ=80m
 FLASH_SIZE=16MB
 FULL_OFFSET=0x0
 APP_OFFSET=0x10000
-BOARDS="jc3636k718c ws-knob-18"
+BOARDS="jc3636k718c"
 VERSION_RE='^v?[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$'
 
 usage() {
@@ -36,9 +35,8 @@ Source (pick one; default: --version latest):
                           (pio run -e <board> -t upload)
 
 Options:
-  --board <b>    jc3636k718c (default) or ws-knob-18: which release image /
-                 PlatformIO env. The wrong board's image won't harm the chip,
-                 but the screen, touch and knob won't work.
+  --board <b>    which release image / PlatformIO env; jc3636k718c (the
+                 default) is the only one.
   --app-only     write only the app at $APP_OFFSET (the -<board>-app.bin). Keeps
                  Wi-Fi and pairing. Only for a device already running this
                  firmware (same partition table). Not with --erase or --build.
@@ -164,6 +162,11 @@ if [[ -z "$SRC" ]]; then
   VERSION=latest
 fi
 [[ "$BAUD" =~ ^[0-9]+$ ]] || die "--baud must be a number, got '$BAUD'"
+if [[ "$BOARD" == ws-knob-18 ]]; then
+  die "support for the Waveshare board (ws-knob-18) was removed. v0.6.0 is the last release
+  with images for it; to flash one, check out the v0.6.0 tag and use its scripts/flash.sh:
+  scripts/flash.sh --board ws-knob-18 --version v0.6.0"
+fi
 [[ " $BOARDS " == *" $BOARD "* ]] || die "--board must be one of: $BOARDS (got '$BOARD')"
 if [[ "$SRC" == version && "$VERSION" != latest && ! "$VERSION" =~ $VERSION_RE ]]; then
   die "--version must be 'latest' or a tag like v1.2.3, got '$VERSION'"

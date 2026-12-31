@@ -28,7 +28,7 @@ void sampleKnob(void*) {
 }  // namespace
 
 bool Knob::begin() {
-  pinMode(PIN_KNOB_CW, INPUT_PULLUP);  // the Guition board also has external 10k pull-ups
+  pinMode(PIN_KNOB_CW, INPUT_PULLUP);  // the board also has external 10k pull-ups
   pinMode(PIN_KNOB_CCW, INPUT_PULLUP);
   KnobDecoder::Config c;
   c.invert = KNOB_INVERT != 0;

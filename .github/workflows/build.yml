@@ -41,11 +41,10 @@ jobs:
       - name: Simulator vs mock server (end to end)
         run: python3 -m unittest tools/test_tools.py -v
 
-      - name: Build firmware (both boards)
+      - name: Build firmware
         run: |
-          pio run -e jc3636k718c -e ws-knob-18
+          pio run -e jc3636k718c
           pio run -e jc3636k718c -t merged
-          pio run -e ws-knob-18 -t merged
 
       - name: Flash script (dry run, checksums, port detection)
         run: python3 -m unittest tools/test_flash.py -v
@@ -57,6 +56,3 @@ jobs:
             .pio/build/jc3636k718c/firmware.bin
             .pio/build/jc3636k718c/firmware-merged.bin
             .pio/build/jc3636k718c/flash_args.json
-            .pio/build/ws-knob-18/firmware.bin
-            .pio/build/ws-knob-18/firmware-merged.bin
-            .pio/build/ws-knob-18/flash_args.json

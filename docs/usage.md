@@ -74,9 +74,7 @@ changing them (or leave them alone for 30 s) and outlast unpairing.
 of 5 %: at the bottom beside the version, or on the life counters (a local
 game's too) in the centre disc (with 1–2 seats on a dark pill). It turns amber at 20 % and red at 10 %. On external power it is a solid
 blue battery with a bolt and `USB` instead of a percentage. With no usable
-reading nothing is drawn, and neither is it on the Waveshare board (see
-[Hardware](hardware.md)). The limits are under
-[Behaviour worth knowing](#behaviour-worth-knowing).
+reading nothing is drawn. The limits are under [Behaviour worth knowing](#behaviour-worth-knowing).
 
 **Feel and light.** Each detent that changes something clicks, a tap ticks
 lightly, going back double-clicks and a finished game buzzes. Vibration
@@ -101,7 +99,7 @@ LEDs even then, also before the first setup: the hotspot transmits at reduced
 power, and once online both run next to full-power Wi-Fi anyway. This hasn't been
 tried on a battery yet. Settings show no warnings on the ring while the hotspot
 is open or before the counter has been online. Build with `-DTCGD_HAPTICS=0` or
-`-DTCGD_LED_RING=0` to switch either off. The Waveshare build has vibration only.
+`-DTCGD_LED_RING=0` to switch either off.
 
 100 % is a deliberate limit, not all the LEDs can do: each LED gets one colour
 channel's worth of power, so a pure colour runs at full duty and a mixed one
@@ -132,8 +130,8 @@ thermal printer paired to your TCGLense account.
 
 A small microphone shows where to tap: at the bottom of the centre disc with 3 or
 more seats (the whole disc works), a button of its own with 1 or 2. It is only
-there if the server offers voice prints to your account, the board has a microphone
-(the Guition; the Waveshare build doesn't use one) and Wi-Fi is up. Local games
+there if the server offers voice prints to your account, the firmware
+was built with them (`-DTCGD_VOICE=0` leaves them out) and Wi-Fi is up. Local games
 don't have it. Whether the server offers it is learned with the game list, so after
 switching it on there, go back to the list once.
 

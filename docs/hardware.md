@@ -6,7 +6,7 @@ The parts, the pin maps with their sources, and what only a real device can conf
 
 | Part | Notes |
 |---|---|
-| Guition **JC3636K718C** | ESP32-S3R8 (8 MB octal PSRAM), 16 MB flash, 1.8" round 360 × 360 ST77916 (QSPI), CST816 touch, a knob that turns but does not press. Sold as a "smart knob" / "1.8 inch knob display". The Waveshare **ESP32-S3-Knob-Touch-LCD-1.8** is a near-twin with **different pins**: build env `ws-knob-18` (even less verified, see [below](#waveshare-esp32-s3-knob-touch-lcd-18-ws-knob-18)). |
+| Guition **JC3636K718C** | ESP32-S3R8 (8 MB octal PSRAM), 16 MB flash, 1.8" round 360 × 360 ST77916 (QSPI), CST816 touch, a knob that turns but does not press. Sold as a "smart knob" / "1.8 inch knob display". |
 | USB-C cable (data) | Power, flashing and the serial log. The board has native USB only (no UART bridge). |
 | 2.4 GHz Wi-Fi | The ESP32-S3 has no 5 GHz radio. |
 | A TCGLense server with `LIFE_DEVICES_ENABLED=true` | `https://tcglense.com` by default, or your own instance. The server side is the TCGLense pull request for issue #852 (branch `feat/life-counter-device`). |
@@ -24,7 +24,7 @@ Nothing below was checked on a device by this project. Sources (tags used in
 - **XZ** — the vendor's xiaozhi `board-jc3636k718/config.h`.
 - **LM** — [kaspizzo/lamarzocco](https://github.com/kaspizzo/lamarzocco) `firmware/esp32/main/board_config.h`.
 - **LJ** — [leeyj/guition-jc3636k718-knob-firmware](https://github.com/leeyj/guition-jc3636k718-knob-firmware) `knob/knob.ino`: battery sense, measured on hardware.
-- **VR** — [albertzhang86/voltra-remote](https://github.com/albertzhang86/voltra-remote): an Arduino firmware (Arduino_GFX + arduino-esp32 3.3) with Guition and Waveshare ("Taiji") profiles.
+- **VR** — [albertzhang86/voltra-remote](https://github.com/albertzhang86/voltra-remote): an Arduino firmware (Arduino_GFX + arduino-esp32 3.3) with a profile for this board.
 
 ## Guition JC3636K718C
 
@@ -79,23 +79,6 @@ Nothing below was checked on a device by this project. Sources (tags used in
   The 253 KB frame buffer lives in PSRAM; the whole frame is rendered by the
   pure core and pushed on every visible change.
 
-## Waveshare ESP32-S3-Knob-Touch-LCD-1.8 (`ws-knob-18`)
-
-Waveshare's wiki prints no GPIO numbers; these come from VR's "Taiji" profile
-and IngoDuesentrieb's *esp32-s3-knob-hardware-explorer* — **medium
-confidence at best**: LCD CS 14, SCK 13, D0–D3 15–18, RST 21, backlight 47;
-touch SDA 11, SCL 12, RST 10; knob 8 (clockwise) / 7; display rotation 2. The
-board has a second MCU (ESP32-U4WDH) that owns audio. One source treats its
-knob as **quadrature**; this firmware assumes the same two-pulse scheme as
-the Guition board (VR does too) — unverified. Its battery sense is GPIO1, but
-the sources disagree on the divider (×2 or ×3), so `PIN_BATTERY_ADC` is −1
-there: no battery indicator. The second MCU owns the speaker, but two sources put a
-PDM **microphone** on the ESP32-S3 itself, clock 45 and data 46: the hardware
-explorer, which reports reading samples from it, and VR, which has the pins but
-leaves voice switched off as unverified. Both are strapping pins and nobody reports
-usable speech, so `PIN_MIC_CLK` / `PIN_MIC_DATA` are −1 there: no voice prints. The Guition clone of the
-Waveshare is the JC3636K**5**18, **not** the K718: don't mix the pin maps.
-
 ## Unverified — only real hardware can confirm
 
 - that the vendor init table, as transcribed, gives a stable picture (a
@@ -129,5 +112,4 @@ Waveshare is the JC3636K**5**18, **not** the K718: don't mix the pin maps.
 - the captive portal on iOS/Android; Wi-Fi reconnect behaviour;
 - power saving: that the panel wakes cleanly from sleep, that access points keep
   a counter whose modem sleeps longer, that Wi-Fi restarts after the radio was
-  off, and what any of it saves;
-- everything about the Waveshare board.
+  off, and what any of it saves.

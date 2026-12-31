@@ -8,9 +8,6 @@
 #ifndef TCGD_HAPTICS
 #define TCGD_HAPTICS 1  // -DTCGD_HAPTICS=0: no vibration
 #endif
-#ifndef HAPTIC_I2C_ADDR
-#define HAPTIC_I2C_ADDR 0  // the board has none
-#endif
 
 namespace tcgd {
 
@@ -41,7 +38,7 @@ bool Haptics::write(uint8_t reg, uint8_t value) {
 }
 
 bool Haptics::begin() {
-  if (!TCGD_HAPTICS || HAPTIC_I2C_ADDR == 0) return false;
+  if (!TCGD_HAPTICS) return false;
   Wire.beginTransmission((uint8_t)HAPTIC_I2C_ADDR);
   Wire.write(kStatus);
   if (Wire.endTransmission(false) != 0 || Wire.requestFrom((uint8_t)HAPTIC_I2C_ADDR, (uint8_t)1) != 1) {

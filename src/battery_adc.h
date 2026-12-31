@@ -3,10 +3,7 @@
 
 namespace tcgd {
 
-constexpr int kNoBatterySense = -1;
-
-// Millivolts on the rail (the average of a few samples, under 2 ms), or
-// kNoBatterySense on a board without a known sense pin.
+// Millivolts on the rail (the average of a few samples, under 2 ms).
 int readBatteryMv();
 
 }  // namespace tcgd

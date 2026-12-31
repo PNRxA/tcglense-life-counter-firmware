@@ -20,11 +20,10 @@ the RISC-V toolchain it doesn't use) — allow a few minutes the first time.
 
 ```sh
 pip install platformio==6.2.0
-pio run -e jc3636k718c                    # build for the Guition board
+pio run -e jc3636k718c                    # build
 pio run -e jc3636k718c -t upload          # flash over USB-C (or: scripts/flash.sh --build)
 pio run -e jc3636k718c -t merged          # also write .pio/build/jc3636k718c/firmware-merged.bin (flash at 0x0)
 pio device monitor                        # serial log, 115200 baud (USB CDC)
-pio run -e ws-knob-18                     # the Waveshare near-twin
 ```
 
 The serial log (info level) shows every App event (`PAIR`, `APPROVED`,
@@ -38,7 +37,8 @@ overrides it (`scripts/pio_version.py`).
 ## Flashing a release
 
 Each [GitHub release](https://github.com/PNRxA/tcglense-life-counter-firmware/releases)
-carries, per board (`jc3636k718c`, `ws-knob-18`):
+carries (`<board>` is `jc3636k718c`; up to v0.6.0 there are also files for a second
+board, which is no longer supported):
 
 | File | What it is | Flash at |
 |---|---|---|
@@ -50,8 +50,7 @@ carries, per board (`jc3636k718c`, `ws-knob-18`):
 All images are for `--chip esp32s3 --flash_mode dio --flash_freq 80m --flash_size 16MB`.
 
 ```sh
-scripts/flash.sh                               # latest release, Guition board, full image
-scripts/flash.sh --board ws-knob-18            # the Waveshare image
+scripts/flash.sh                               # latest release, full image
 scripts/flash.sh --version v0.2.0 --app-only   # update, keeping Wi-Fi and pairing
 scripts/flash.sh --file ~/Downloads/tcglense-life-counter-0.2.0-jc3636k718c-full.bin
 scripts/flash.sh --build                       # build from source and upload with PlatformIO
@@ -75,7 +74,7 @@ overwrites it (the device starts its setup hotspot again); `--app-only`,
 To cut a release: put its notes in `docs/releases/v1.2.3.md` on `main`, then
 run the **release** workflow on `main` (Actions → release → Run workflow) with
 the tag `v1.2.3` and *publish* ticked. `.github/workflows/release.yml` runs the
-host tests, builds both boards with the version from the tag, and only then
+host tests, builds the firmware with the version from the tag, and only then
 creates the tag and the release with the files above. Publishing a release by
 hand works too: the workflow then builds it and attaches the files.
 

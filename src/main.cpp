@@ -147,7 +147,7 @@ void netTask(void* p) {
 // ---- voice prints -------------------------------------------------------------------
 
 // Constant, so that a build without voice prints leaves all of it out.
-constexpr bool kCanRecord = TCGD_VOICE && PIN_MIC_CLK >= 0 && PIN_MIC_DATA >= 0;
+constexpr bool kCanRecord = TCGD_VOICE;
 std::atomic<bool> g_voiceRunning{false};  // the voice task exists
 std::atomic<bool> g_voiceAbort{false};    // the voice request that is out was cancelled
 
@@ -359,7 +359,7 @@ void logBattery(int mv, const BatteryStatus& s) {
 
 // Reads the battery when it is due. The first call always does.
 void pollBattery(uint64_t now) {
-  if (PIN_BATTERY_ADC < 0 || now < g_batteryDueMs) return;
+  if (now < g_batteryDueMs) return;
   bool first = g_batteryDueMs == 0;
   int mv = readBatteryMv();
   BatteryStatus before = g_battery.status();
@@ -397,12 +397,10 @@ void setup() {
   log_i("TCGLense life counter %s on %s", TCGD_FIRMWARE_VERSION, BOARD_NAME);
   esp_reset_reason_t reset = esp_reset_reason();
   log_i("reset reason %d: %s", (int)reset, resetReasonName(reset));
-  if (PIN_AMP_ENABLE >= 0) {
-    pinMode(PIN_AMP_ENABLE, OUTPUT);  // no audio: keep the speaker amplifier off
-    digitalWrite(PIN_AMP_ENABLE, LOW);
-  }
+  pinMode(PIN_AMP_ENABLE, OUTPUT);  // no audio: keep the speaker amplifier off
+  digitalWrite(PIN_AMP_ENABLE, LOW);
 
-  // The frame buffer goes to PSRAM (8 MB octal on the Guition board).
+  // The frame buffer goes to PSRAM (8 MB octal).
   g_frame = (uint16_t*)heap_caps_malloc(LCD_WIDTH * LCD_HEIGHT * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (g_frame == nullptr) g_frame = (uint16_t*)malloc(LCD_WIDTH * LCD_HEIGHT * 2);
   log_i("frame buffer %s; PSRAM %u free; heap %u free", g_frame ? "ok" : "FAILED", (unsigned)ESP.getFreePsram(),

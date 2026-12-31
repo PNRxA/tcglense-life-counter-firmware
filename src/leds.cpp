@@ -7,15 +7,11 @@
 #ifndef TCGD_LED_RING
 #define TCGD_LED_RING 1  // -DTCGD_LED_RING=0: ring stays off
 #endif
-#ifndef PIN_LED_RING
-#define PIN_LED_RING -1  // the board has none
-#define LED_RING_COUNT 0
-#endif
 
 namespace tcgd {
 
 namespace {
-constexpr int kLeds = PIN_LED_RING >= 0 ? LED_RING_COUNT : 0;
+constexpr int kLeds = LED_RING_COUNT;
 static_assert(kLeds <= kMaxRingLeds, "raise kMaxRingLeds");
 rmt_data_t g_symbols[kMaxRingLeds * 24];
 }  // namespace
@@ -24,7 +20,6 @@ int LedRing::count() const { return kLeds; }
 bool LedRing::enabled() const { return TCGD_LED_RING && ready_; }
 
 bool LedRing::begin() {
-  if (kLeds == 0) return false;
   // 100 ns ticks. All four transmit memory blocks: the fewer refills, the less
   // a late interrupt can disturb the timing.
   ready_ = rmtInit(PIN_LED_RING, RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_4, 10000000);

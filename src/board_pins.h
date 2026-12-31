@@ -1,12 +1,10 @@
-// THE board pin map - the only place GPIO numbers live. Pick a board with a
-// build flag (platformio.ini does): -DBOARD_JC3636K718C or -DBOARD_WS_KNOB_18.
+// THE board pin map - the only place GPIO numbers live.
 //
 // Nothing here has been checked on a real board by this project. Sources and
 // confidence for every line are in docs/hardware.md; the short tags
 // below are the ones used there.
 #pragma once
 
-#if defined(BOARD_JC3636K718C)
 // ---- Guition JC3636K718C ------------------------------------------------------
 #define BOARD_NAME "Guition JC3636K718C"
 #define BOARD_MODEL "jc3636k718c"  // reported to the server at /pair
@@ -69,61 +67,6 @@
 // Present on the board, deliberately unused by this firmware: I2S DAC 3/45/42,
 // amp enable 46, microSD.
 #define PIN_AMP_ENABLE 46      // driven LOW at boot: speaker amp off
-
-#elif defined(BOARD_WS_KNOB_18)
-// ---- Waveshare ESP32-S3-Knob-Touch-LCD-1.8 (near-twin, DIFFERENT pins) -----------
-// Waveshare's wiki prints no GPIO numbers. These come from two community
-// projects (VR "Taiji" profile, IngoDuesentrieb hardware explorer). Medium
-// confidence at best; the knob may even be quadrature on this board.
-#define BOARD_NAME "Waveshare ESP32-S3-Knob-Touch-LCD-1.8"
-#define BOARD_MODEL "ws-knob-1.8"
-
-#define PIN_LCD_CS 14
-#define PIN_LCD_SCK 13
-#define PIN_LCD_D0 15
-#define PIN_LCD_D1 16
-#define PIN_LCD_D2 17
-#define PIN_LCD_D3 18
-#define PIN_LCD_RST 21
-#define PIN_LCD_BL 47
-#define LCD_BL_ACTIVE_HIGH 1   // assumed
-#define LCD_ROTATION 2         // VR's Taiji profile
-#define LCD_SPI_HZ 40000000
-
-#define PIN_TP_SDA 11
-#define PIN_TP_SCL 12
-#define PIN_TP_INT -1          // unknown: polled
-#define PIN_TP_RST 10
-#define TP_I2C_ADDR 0x15
-#define TP_SWAP_XY 0
-#define TP_INVERT_X 1          // rotation 2 = 180 degrees: assume touch needs both flipped
-#define TP_INVERT_Y 1
-
-#define PIN_KNOB_CW 8          // VR: clockwise = 8, counter-clockwise = 7
-#define PIN_KNOB_CCW 7
-#define KNOB_INVERT 0
-
-// Vibration: the same chip on the touch bus (hardware explorer: tested, LRA).
-// No LED ring in any source; GPIO0 is the audio DAC's enable here, not LEDs.
-#define HAPTIC_I2C_ADDR 0x5A
-
-// Battery sense is GPIO1 in the sources, but they disagree on the divider (x2 or
-// x3), and a wrong level is worse than none: -1 = no indicator.
-#define PIN_BATTERY_ADC -1
-
-#define PIN_AMP_ENABLE -1      // the speaker belongs to the second MCU (ESP32-U4WDH) on this board
-
-// Two sources put a PDM microphone on this ESP32-S3 at CLK 45 / DATA 46 (hardware
-// explorer: reads samples; VR has the pins but leaves it switched off). Nobody has
-// confirmed usable speech and both are strapping pins, so it stays unused: -1 =
-// no microphone, no voice prints.
-#define PIN_MIC_CLK -1
-#define PIN_MIC_DATA -1
-#define MIC_SLOT_LEFT 1
-
-#else
-#error "Pick a board: build with -DBOARD_JC3636K718C or -DBOARD_WS_KNOB_18 (see platformio.ini)"
-#endif
 
 #define LCD_WIDTH 360
 #define LCD_HEIGHT 360
