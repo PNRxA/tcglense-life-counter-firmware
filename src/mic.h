@@ -10,7 +10,7 @@ namespace tcgd {
 
 class Mic {
  public:
-  // The board has one, the build may use it, and there is PSRAM for a recording.
+  // The build may use it, and there is PSRAM for a recording.
   static bool present();
   // Starts the clock. False with a reason if the driver refuses.
   bool begin(std::string& why);

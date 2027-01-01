@@ -15,7 +15,7 @@ namespace {
 constexpr uint32_t kDmaBuffers = 8, kDmaFrames = 512;
 }  // namespace
 
-bool Mic::present() { return TCGD_VOICE && PIN_MIC_CLK >= 0 && PIN_MIC_DATA >= 0 && psramFound(); }
+bool Mic::present() { return TCGD_VOICE && psramFound(); }
 
 bool Mic::begin(std::string& why) {
   end();

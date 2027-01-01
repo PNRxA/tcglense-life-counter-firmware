@@ -34,8 +34,8 @@ What every screen, gesture and light does, and what to check when something goes
    (game → list, new game → list). On the game list, the pairing screen and,
    while no Wi-Fi has been set up, the Wi-Fi setup screen a long press opens
    **Settings**: re-open the Wi-Fi/server setup portal, screen brightness
-   (10–100 %), dim after (15 s to 5 min, or never), screen off (1 to 30 min, or never), LED brightness (boards with a ring;
-   0–100 %, 0 is off), forget the pairing, back.
+   (10–100 %), dim after (15 s to 5 min, or never), screen off (1 to 30 min, or never), LED brightness
+   (0–100 %, 0 is off), forget the pairing, back.
    To change a value tap it, turn the knob (brightness goes in steps of 5) and
    tap again.
 6. **Local game.** Life totals without Wi-Fi, a server or an account. The
@@ -74,9 +74,7 @@ changing them (or leave them alone for 30 s) and outlast unpairing.
 of 5 %: at the bottom beside the version, or on the life counters (a local
 game's too) in the centre disc (with 1–2 seats on a dark pill). It turns amber at 20 % and red at 10 %. On external power it is a solid
 blue battery with a bolt and `USB` instead of a percentage. With no usable
-reading nothing is drawn, and neither is it on the Waveshare board (see
-[Hardware](hardware.md)). The limits are under
-[Behaviour worth knowing](#behaviour-worth-knowing).
+reading nothing is drawn. The limits are under [Behaviour worth knowing](#behaviour-worth-knowing).
 
 **Feel and light.** Each detent that changes something clicks, a tap ticks
 lightly, going back double-clicks and a finished game buzzes. Vibration
@@ -101,7 +99,7 @@ LEDs even then, also before the first setup: the hotspot transmits at reduced
 power, and once online both run next to full-power Wi-Fi anyway. This hasn't been
 tried on a battery yet. Settings show no warnings on the ring while the hotspot
 is open or before the counter has been online. Build with `-DTCGD_HAPTICS=0` or
-`-DTCGD_LED_RING=0` to switch either off. The Waveshare build has vibration only.
+`-DTCGD_LED_RING=0` to switch either off.
 
 100 % is a deliberate limit, not all the LEDs can do: each LED gets one colour
 channel's worth of power, so a pure colour runs at full duty and a mixed one
@@ -132,8 +130,8 @@ thermal printer paired to your TCGLense account.
 
 A small microphone shows where to tap: at the bottom of the centre disc with 3 or
 more seats (the whole disc works), a button of its own with 1 or 2. It is only
-there if the server offers voice prints to your account, the board has a microphone
-(the Guition; the Waveshare build doesn't use one) and Wi-Fi is up. Local games
+there if the server offers voice prints to your account, the firmware
+was built with them (`-DTCGD_VOICE=0` leaves them out) and Wi-Fi is up. Local games
 don't have it. Whether the server offers it is learned with the game list, so after
 switching it on there, go back to the list once.
 
@@ -289,7 +287,7 @@ Build with `-DTCGD_VOICE=0` to leave the feature out.
 | "This device was removed - pair it again" | The device was unpaired in TCGLense, or the password was reset. Approve the new code. |
 | Restarts over and over during first-time setup or on battery | Update to v0.2.1 or later: earlier versions could crash when both network tasks started at once (`No free interrupt inputs for AES interrupt` in the log). The fix was confirmed on the Guition board, on USB-C and on battery. If the screen says "Restarted: low voltage", the supply really did sag: charge the battery, plug in USB-C or lower the LED brightness. |
 | TLS errors in the log | A self-hosted HTTPS server needs a certificate from a public CA (Let's Encrypt is fine). Use `http://` on a LAN otherwise. |
-| No microphone in the middle | The server must offer voice prints (`PRINT_ASSISTANT_ENABLED=true` and what it needs; go back to the game list once after switching it on), Wi-Fi must be up, and it must be a tracked game on the Guition board. |
+| No microphone in the middle | The server must offer voice prints (`PRINT_ASSISTANT_ENABLED=true` and what it needs; go back to the game list once after switching it on), Wi-Fi must be up, and it must be a tracked game. A build with `-DTCGD_VOICE=0` has none. |
 | "Nothing was heard" although you spoke | The microphone or its settings: see step 21 of the [checklist](power-on-checklist.md). |
 | "Can't listen: not enough memory" | Internal memory was too short for another secure connection. Restart the counter; if it stays, please report the `voice print: internal RAM` line of the log. |
 | Want to start over | Settings → *Forget pairing* (also remove the device in TCGLense), Settings → *Wi-Fi & server*, or flash the full image (wipes NVS). |

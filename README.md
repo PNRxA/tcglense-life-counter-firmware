@@ -16,8 +16,8 @@ See also [the game screen for 1 to 12 seats](docs/layouts.png).
 > [!WARNING]
 > **Little of this has been confirmed on real hardware.** v0.2.1 starts on the
 > Guition board, on USB-C and on battery. Nothing else has been recorded as
-> checked, and nobody has tried the Waveshare board. Display, touch, knob
-> direction, LEDs, battery reading and the microphone are all unverified. Work through the
+> checked. Display, touch, knob direction, LEDs, battery reading and the
+> microphone are all unverified. Work through the
 > [first power-on checklist](docs/power-on-checklist.md) before trusting it, and
 > expect to adjust `src/board_pins.h`. See also
 > [what has been tested](docs/development.md#what-has-been-tested).
@@ -26,7 +26,7 @@ See also [the game screen for 1 to 12 seats](docs/layouts.png).
 
 | Part | Notes |
 |---|---|
-| Guition **JC3636K718C** | Build env `jc3636k718c`. The Waveshare **ESP32-S3-Knob-Touch-LCD-1.8** has different pins: env `ws-knob-18`, even less verified. |
+| Guition **JC3636K718C** | Build env `jc3636k718c`. |
 | USB-C cable | A data cable, for power, flashing and the log. |
 | 2.4 GHz Wi-Fi | The board has no 5 GHz radio. |
 | A TCGLense server | `https://tcglense.com` or your own, running with `LIFE_DEVICES_ENABLED=true`. |
@@ -37,8 +37,7 @@ See also [the game screen for 1 to 12 seats](docs/layouts.png).
    `pip install esptool`; see [flashing a release](docs/building.md#flashing-a-release)):
 
    ```sh
-   scripts/flash.sh                       # Guition board
-   scripts/flash.sh --board ws-knob-18    # Waveshare board
+   scripts/flash.sh
    ```
 
    This writes the full image, which wipes any saved Wi-Fi, pairing, settings

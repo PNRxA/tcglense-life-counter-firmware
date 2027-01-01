@@ -2,7 +2,8 @@ name: release
 
 # Publishing a GitHub release (tag vX.Y.Z) builds the firmware stamped with
 # that version and attaches the binaries to the release. Re-run for an
-# existing release with "Run workflow" and its tag.
+# existing release with "Run workflow" and its tag; up to v0.6.0, also pick that
+# tag under "Use workflow from".
 #
 # "Run workflow" on main with a new tag and "publish" ticked does it all: it
 # tests and builds main, and only then creates the tag and the release, with
@@ -54,6 +55,18 @@ jobs:
         with:
           ref: ${{ inputs.publish && github.sha || format('refs/tags/{0}', steps.tag.outputs.tag) }}
 
+      # Releases up to v0.6.0 also have images for a second board, in the same
+      # SHA256SUMS. This workflow would replace that file without their entries.
+      - name: Can rebuild this tag
+        if: ${{ !inputs.publish }}
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          if grep -q '^\[env:ws-knob-18\]' platformio.ini; then
+            echo "::error::$TAG also has ws-knob-18 images: pick the tag $TAG under 'Use workflow from' to rebuild it"
+            exit 1
+          fi
+
       - name: Ready to publish
         if: inputs.publish
         env:
@@ -101,19 +114,15 @@ jobs:
       - name: Simulator vs mock server (end to end)
         run: python3 -m unittest tools/test_tools.py -v
 
-      - name: Build firmware and merged images (both boards)
+      - name: Build firmware and merged image
         env:
           TCGD_FIRMWARE_VERSION: ${{ steps.tag.outputs.version }}
-        run: |
-          pio run -e jc3636k718c -t merged
-          pio run -e ws-knob-18 -t merged
+        run: pio run -e jc3636k718c -t merged
 
-      - name: Version is stamped into the binaries
+      - name: Version is stamped into the binary
         env:
           VERSION: ${{ steps.tag.outputs.version }}
-        run: |
-          grep -qaF "tcglense-life-counter/$VERSION " .pio/build/jc3636k718c/firmware.bin
-          grep -qaF "tcglense-life-counter/$VERSION " .pio/build/ws-knob-18/firmware.bin
+        run: grep -qaF "tcglense-life-counter/$VERSION " .pio/build/jc3636k718c/firmware.bin
 
       - name: Flash script tests
         run: python3 -m unittest tools/test_flash.py -v
@@ -123,7 +132,6 @@ jobs:
           VERSION: ${{ steps.tag.outputs.version }}
         run: |
           python3 scripts/package_release.py --version "$VERSION" --env jc3636k718c --out dist
-          python3 scripts/package_release.py --version "$VERSION" --env ws-knob-18 --out dist
           (cd dist && sha256sum -c SHA256SUMS)
 
       - name: Publish the release

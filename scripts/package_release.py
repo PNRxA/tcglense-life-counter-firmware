@@ -5,7 +5,7 @@
     python3 scripts/package_release.py --version 1.2.3 --env jc3636k718c --out dist
 
 Reads .pio/build/<env>/flash_args.json (written by scripts/pio_merged.py) and
-writes, for env <env> (jc3636k718c or ws-knob-18):
+writes, for env <env>:
 
     tcglense-life-counter-<version>-<env>-full.bin        bootloader..app, flash at 0x0
     tcglense-life-counter-<version>-<env>-app.bin         firmware.bin, flash at 0x10000

@@ -173,12 +173,20 @@ class FlashScriptTest(unittest.TestCase):
         self.assertFalse(os.path.exists(marker))
 
     def test_build_uses_board_env(self):
-        r = self.run_flash("--build", "--board", "ws-knob-18", "--port", "/dev/fake0", "--dry-run",
+        r = self.run_flash("--build", "--board", "jc3636k718c", "--port", "/dev/fake0", "--dry-run",
                            path=os.path.join(self.dir, "nopio") + os.pathsep + os.environ["PATH"])
         if r.returncode == 1 and "needs PlatformIO" in r.stderr:
             self.skipTest("pio not on PATH")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("pio run -e ws-knob-18 -t upload --upload-port /dev/fake0", r.stdout)
+        self.assertIn("pio run -e jc3636k718c -t upload --upload-port /dev/fake0", r.stdout)
+
+    def test_removed_board_refused(self):
+        for source in (["--version", "v0.6.0"], ["--file", self.full], ["--build"]):
+            r = self.run_flash(*source, "--board", "ws-knob-18", "--port", "/dev/fake0", "--dry-run")
+            self.assertEqual(r.returncode, 1, source)
+            self.assertIn("(ws-knob-18) was removed", r.stderr, source)
+            self.assertIn("v0.6.0", r.stderr, source)
+            self.assertEqual(self.esptool_lines(r.stdout), [], source)
 
     @unittest.skipUnless(os.path.exists(FLASH_ARGS), "run `pio run -e jc3636k718c -t merged` first")
     def test_constants_match_build(self):
